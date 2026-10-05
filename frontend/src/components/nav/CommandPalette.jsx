@@ -22,6 +22,7 @@ import {
   Clock,
   Layers,
   ShieldAlert,
+  Rocket,
   X
 } from 'lucide-react';
 import { getNavItemsForRole } from '../../config/navigation';
@@ -244,6 +245,20 @@ export default function CommandPalette({
         roles: ['superadmin', 'operator', 'viewer'],
         action: () => {
           onSelectTab('security');
+        }
+      },
+      {
+        id: 'manage_apphub',
+        module: 'apphub',
+        type: 'action',
+        category: 'Quick Actions',
+        label: '1-Click Web Apps Hub (Marketplace)',
+        description: 'Deploy WordPress, Ghost, Uptime Kuma, Nextcloud and open-source applications',
+        icon: Rocket,
+        shortcut: 'Alt + H',
+        roles: ['superadmin', 'operator', 'viewer'],
+        action: () => {
+          onSelectTab('apphub');
         }
       },
       {

@@ -166,6 +166,13 @@ NexusControl turns your Linux VPS into a zero-dependency PaaS deployment engine 
 - **Native mysqldump Streaming:** Direct chunked streaming of full, schema-only, or data-only dumps directly to browser downloads without temporary disk writes.
 - **Monaco SQL Terminal & Global Search:** Interactive Monaco query runner with MySQL syntax highlighting, query benchmarks, and full-database cross-table text search.
 
+### 🌐 Web Apps Hub (1-Click Marketplace Installer)
+NexusControl serves as an autonomous master orchestrator tying together Docker, Nginx, and host databases:
+- **Zero-Config App Deployment:** Instantly deploy popular open-source software including **WordPress**, **Ghost**, **Uptime Kuma**, **Nextcloud**, **n8n**, and **Vaultwarden** with a single click.
+- **Automated Database & Port Provisioning:** Dynamically provisions isolated MySQL or PostgreSQL databases, creates dedicated database users with least-privilege grants, and allocates free TCP ports via intelligent port inspection.
+- **Reverse Proxy & Domain Wiring:** Automatically writes and validates Nginx virtual host configurations with WebSocket and SSE support, reloading Nginx without interrupting existing production workloads.
+- **Integrated Runtime Telemetry & Lifecycle Management:** Tracks live container uptime, CPU %, and memory usage directly on the dashboard with strict teardown gates that safely clean up containers, vHosts, and databases upon uninstallation.
+
 ---
 
 ## 3. Deployment & Lifecycle Scripts
@@ -214,6 +221,8 @@ When running `install.sh` on an existing server, the installer prevents breaking
 │   ├── wireguardRouter.js        # REST API for WireGuard peer management
 │   ├── dockerEngine.js           # Native UNIX domain socket Docker client
 │   ├── dockerRouter.js           # REST API for container orchestration
+│   ├── appHubEngine.js           # 1-Click App Hub orchestrator & catalog
+│   ├── appHubRouter.js           # REST API for 1-Click app installation
 │   ├── vhostEngine.js            # Atomic Nginx vHost & Certbot manager
 │   ├── vhostRouter.js            # REST API for domain and SSL routing
 │   ├── backupEngine.js           # Zstandard streaming backup engine

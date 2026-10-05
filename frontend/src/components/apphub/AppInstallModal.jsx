@@ -1,0 +1,395 @@
+import React, { useState, useEffect } from 'react';
+import {
+  X,
+  Globe,
+  Mail,
+  Lock,
+  Database,
+  ArrowRight,
+  Loader2,
+  CheckCircle2,
+  AlertCircle,
+  ExternalLink,
+  Sparkles,
+  Server,
+  RefreshCw,
+  Copy,
+  Check
+} from 'lucide-react';
+
+const DEPLOYMENT_STEPS = [
+  'Allocating isolated host port & verifying network routes...',
+  'Provisioning dedicated database & access credentials...',
+  'Pulling Docker image & mounting persistent storage...',
+  'Wiring Nginx reverse proxy & validating syntax...',
+  'Finalizing deployment and initializing application container...'
+];
+
+export default function AppInstallModal({ app, isOpen, onClose, onSuccess, token }) {
+  const [domain, setDomain] = useState('');
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [isDeploying, setIsDeploying] = useState(false);
+  const [currentStepIndex, setCurrentStepIndex] = useState(0);
+  const [error, setError] = useState(null);
+  const [deployedResult, setDeployedResult] = useState(null);
+  const [copiedKey, setCopiedKey] = useState(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setDomain('');
+      setAdminEmail('');
+      setAdminPassword('');
+      setError(null);
+      setDeployedResult(null);
+      setIsDeploying(false);
+      setCurrentStepIndex(0);
+    }
+  }, [isOpen, app]);
+
+  if (!isOpen || !app) return null;
+
+  const generateRandomPassword = () => {
+    const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%^&*';
+    let pass = '';
+    for (let i = 0; i < 16; i++) {
+      pass += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    setAdminPassword(pass);
+  };
+
+  const copyToClipboard = (text, key) => {
+    navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1500);
+  };
+
+  const handleDeploy = async (e) => {
+    e.preventDefault();
+    if (!domain.trim()) {
+      setError('Please provide a target domain name.');
+      return;
+    }
+
+    setError(null);
+    setIsDeploying(true);
+    setCurrentStepIndex(0);
+
+    // Simulate animated step progression while the backend runs the pipeline
+    const stepInterval = setInterval(() => {
+      setCurrentStepIndex((prev) => {
+        if (prev < DEPLOYMENT_STEPS.length - 2) {
+          return prev + 1;
+        }
+        return prev;
+      });
+    }, 1800);
+
+    try {
+      const res = await fetch('/api/apphub/install', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          appId: app.id,
+          domain: domain.trim(),
+          adminEmail: adminEmail.trim(),
+          adminPassword: adminPassword.trim()
+        })
+      });
+
+      clearInterval(stepInterval);
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Deployment failed');
+      }
+
+      setCurrentStepIndex(DEPLOYMENT_STEPS.length - 1);
+      setDeployedResult(data);
+      if (onSuccess) onSuccess(data);
+    } catch (err) {
+      clearInterval(stepInterval);
+      setIsDeploying(false);
+      setError(err.message || 'Deployment failed unexpectedly.');
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
+      <div className="bg-white dark:bg-[#151518] border border-zinc-200 dark:border-zinc-800 rounded-3xl max-w-lg w-full shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+        {/* Header */}
+        <div className="px-6 py-5 border-b border-zinc-100 dark:border-zinc-800/80 flex items-center justify-between bg-zinc-50/50 dark:bg-zinc-900/30">
+          <div className="flex items-center gap-3.5">
+            <div className="w-10 h-10 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/60 flex items-center justify-center p-2 shrink-0">
+              <div
+                className="w-full h-full flex items-center justify-center"
+                dangerouslySetInnerHTML={{ __html: app.iconSvg }}
+              />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                  Deploy {app.name}
+                </h2>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                  1-Click
+                </span>
+              </div>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                {app.category} • Image: {app.image}
+              </p>
+            </div>
+          </div>
+
+          {!isDeploying && (
+            <button
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Modal Body */}
+        <div className="p-6 overflow-y-auto space-y-5">
+          {deployedResult ? (
+            /* SUCCESS VIEW */
+            <div className="space-y-5 text-center py-2 animate-in zoom-in-95 duration-200">
+              <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 flex items-center justify-center mx-auto shadow-inner">
+                <CheckCircle2 className="w-8 h-8" />
+              </div>
+
+              <div>
+                <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
+                  {app.name} is Live!
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+                  Container, storage, and reverse proxy were deployed and configured successfully.
+                </p>
+              </div>
+
+              {/* Deployment Details Box */}
+              <div className="bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 text-left space-y-3 font-mono text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-zinc-400 font-sans">Domain:</span>
+                  <a
+                    href={`http://${deployedResult.domain}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 font-semibold"
+                  >
+                    <span>{deployedResult.domain}</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <span className="text-zinc-400 font-sans">Host Port:</span>
+                  <span className="text-zinc-800 dark:text-zinc-200">:{deployedResult.hostPort}</span>
+                </div>
+
+                {deployedResult.dbDetails?.name && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-zinc-400 font-sans">Database:</span>
+                    <span className="text-zinc-800 dark:text-zinc-200">{deployedResult.dbDetails.name}</span>
+                  </div>
+                )}
+
+                {deployedResult.dbDetails?.user && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-zinc-400 font-sans">DB User:</span>
+                    <span className="text-zinc-800 dark:text-zinc-200">{deployedResult.dbDetails.user}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex items-center gap-3 pt-2">
+                <button
+                  onClick={onClose}
+                  className="flex-1 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700/80 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-300 transition-colors"
+                >
+                  Close
+                </button>
+                <a
+                  href={`http://${deployedResult.domain}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-xs font-semibold text-white flex items-center justify-center gap-1.5 shadow-xs transition-all"
+                >
+                  <span>Open Application</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            </div>
+          ) : isDeploying ? (
+            /* DEPLOYING ANIMATED SPINNER VIEW */
+            <div className="space-y-6 py-6 text-center animate-in fade-in duration-200">
+              <div className="w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center mx-auto text-emerald-500 relative">
+                <Loader2 className="w-8 h-8 animate-spin" />
+                <Sparkles className="w-3.5 h-3.5 text-emerald-400 absolute top-2 right-2 animate-pulse" />
+              </div>
+
+              <div className="space-y-2">
+                <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                  Orchestrating {app.name} Deployment
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 font-mono">
+                  Target: {domain}
+                </p>
+              </div>
+
+              {/* Step Progression Indicators */}
+              <div className="space-y-2.5 max-w-sm mx-auto text-left">
+                {DEPLOYMENT_STEPS.map((stepText, idx) => {
+                  const isDone = currentStepIndex > idx;
+                  const isCurrent = currentStepIndex === idx;
+
+                  return (
+                    <div
+                      key={idx}
+                      className={`flex items-center gap-3 p-2.5 rounded-xl border text-xs transition-all ${
+                        isDone
+                          ? 'bg-emerald-500/5 border-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+                          : isCurrent
+                          ? 'bg-zinc-100 dark:bg-zinc-800/80 border-emerald-500/40 text-zinc-900 dark:text-zinc-100 font-semibold shadow-2xs'
+                          : 'border-transparent text-zinc-400 dark:text-zinc-600 opacity-60'
+                      }`}
+                    >
+                      {isDone ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                      ) : isCurrent ? (
+                        <Loader2 className="w-4 h-4 text-emerald-500 animate-spin shrink-0" />
+                      ) : (
+                        <div className="w-4 h-4 rounded-full border border-zinc-300 dark:border-zinc-700 flex items-center justify-center text-[10px] shrink-0">
+                          {idx + 1}
+                        </div>
+                      )}
+                      <span className="truncate">{stepText}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            /* CONFIGURATION FORM VIEW */
+            <form onSubmit={handleDeploy} className="space-y-4">
+              {error && (
+                <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/40 flex items-start gap-2.5 text-xs text-rose-600 dark:text-rose-400">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              {/* Target Domain Input */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>Target Domain</span>
+                  <span className="text-rose-500">*</span>
+                </label>
+                <div className="relative">
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. blog.mydomain.com or app.internal"
+                    value={domain}
+                    onChange={(e) => setDomain(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-colors"
+                  />
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  Point this domain's DNS A-record to your VPS IP before proceeding.
+                </p>
+              </div>
+
+              {/* Admin Email Input */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
+                  <Mail className="w-3.5 h-3.5 text-sky-500" />
+                  <span>Administrator Email</span>
+                </label>
+                <input
+                  type="email"
+                  placeholder="admin@mydomain.com"
+                  value={adminEmail}
+                  onChange={(e) => setAdminEmail(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-colors"
+                />
+              </div>
+
+              {/* Admin Password Input with Generator */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-amber-500" />
+                    <span>Administrator Password</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={generateRandomPassword}
+                    className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1"
+                  >
+                    <RefreshCw className="w-3 h-3" /> Generate Secure
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    placeholder="Leave blank to generate random password"
+                    value={adminPassword}
+                    onChange={(e) => setAdminPassword(e.target.value)}
+                    className="w-full px-3.5 py-2.5 pr-14 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-mono uppercase text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
+                  >
+                    {showPassword ? 'Hide' : 'Show'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Informational Callout */}
+              <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 text-xs space-y-1.5">
+                <div className="flex items-center gap-1.5 text-zinc-800 dark:text-zinc-200 font-semibold">
+                  <Server className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>Zero-Config Automation</span>
+                </div>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                  {app.requiredDb === 'mysql'
+                    ? 'NexusControl will automatically create an isolated MySQL database, generate secure user privileges, mount persistent storage volumes, and configure Nginx reverse proxy.'
+                    : 'NexusControl will automatically allocate an unused host port, mount persistent storage volumes, and wire an Nginx reverse proxy.'}
+                </p>
+              </div>
+
+              {/* Submit Buttons */}
+              <div className="pt-2 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700/80 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-300 transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-xs font-semibold text-white shadow-xs shadow-emerald-500/20 transition-all cursor-pointer"
+                >
+                  <span>Deploy Application</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

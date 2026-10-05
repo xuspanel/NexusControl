@@ -28,6 +28,7 @@ import CronManager from './components/cron/CronManager';
 import ProcessAppManager from './components/process/ProcessAppManager';
 import SecurityView from './components/security/SecurityView';
 import MysqlManager from './components/mysql/MysqlManager';
+import AppHubView from './components/apphub/AppHubView';
 import TwoFactorBanner from './components/TwoFactorBanner';
 import { AuthProvider } from './context/AuthContext';
 
@@ -341,6 +342,10 @@ export default function App() {
         ) : activeTab === 'process' || activeTab === 'apps' || activeTab === 'applications' || activeTab === 'paas' ? (
           <main className="max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4">
             <ProcessAppManager token={token} onShowToast={showToast} onNavigateTab={setActiveTab} />
+          </main>
+        ) : activeTab === 'apphub' || activeTab === 'hub' || activeTab === 'marketplace' || activeTab === 'installer' ? (
+          <main className="max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4">
+            <AppHubView token={token} onShowToast={showToast} onNavigateTab={setActiveTab} />
           </main>
         ) : activeTab === 'security' || activeTab === 'firewall' || activeTab === 'fail2ban' || activeTab === 'intrusion' ? (
           <main className="max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4">

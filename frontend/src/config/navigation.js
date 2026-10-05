@@ -15,7 +15,8 @@ import {
   Zap,
   Clock,
   Layers,
-  ShieldAlert
+  ShieldAlert,
+  Rocket
 } from 'lucide-react';
 
 /**
@@ -40,6 +41,16 @@ export const NAV_ITEMS = [
     isHeader: true,
     id: 'header-applications',
     label: 'Applications'
+  },
+  {
+    id: 'apphub',
+    label: 'Web Apps Hub',
+    description: '1-Click deploy for WordPress, Ghost, Uptime Kuma, Nextcloud & more',
+    icon: 'Rocket',
+    iconComponent: Rocket,
+    shortcut: 'h',
+    primaryMobile: false,
+    roles: ['superadmin', 'operator', 'viewer']
   },
   {
     id: 'process',
@@ -263,6 +274,10 @@ const ALIAS_MAP = {
   apps: 'process',
   applications: 'process',
   paas: 'process',
+  hub: 'apphub',
+  marketplace: 'apphub',
+  installer: 'apphub',
+  apphub: 'apphub',
   firewall: 'security',
   fail2ban: 'security',
   intrusion: 'security'

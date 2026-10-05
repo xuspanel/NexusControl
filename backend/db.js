@@ -95,6 +95,26 @@ function initDb(databaseInstance) {
       duration_ms INTEGER,
       executed_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS installed_apps (
+      id TEXT PRIMARY KEY,
+      app_id TEXT NOT NULL,
+      app_name TEXT NOT NULL,
+      domain TEXT UNIQUE NOT NULL,
+      container_id TEXT,
+      container_name TEXT,
+      host_port INTEGER NOT NULL,
+      internal_port INTEGER NOT NULL,
+      db_type TEXT NOT NULL,
+      db_name TEXT,
+      db_user TEXT,
+      db_pass TEXT,
+      admin_email TEXT,
+      status TEXT DEFAULT 'installed',
+      data_dir TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
   `);
 
   selectUserByUsernameStmt = db.prepare(`

@@ -5,6 +5,11 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.13.0] - 2026-10-05
+
+### Added
+- **Added:** Web Apps Hub (1-Click Installer) orchestrating Docker, Nginx, and Databases to deploy apps like WordPress and Nextcloud instantly.
+
 ## [v1.12.3] - 2026-09-29
 
 ### Fixed

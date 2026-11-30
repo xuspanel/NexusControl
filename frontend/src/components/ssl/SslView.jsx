@@ -61,6 +61,9 @@ export default function SslView({ token, onShowToast }) {
   const [renewingDomain, setRenewingDomain] = useState(null);
   const [copiedKey, setCopiedKey] = useState(null);
 
+  // Global concurrency guard
+  const isAnyActionRunning = isIssuing || isRevoking || isRenewingAll || Boolean(renewingDomain);
+
   // Fetch status & certificates
   const fetchData = useCallback(async (isRefresh = false) => {
     if (isRefresh) {
@@ -150,6 +153,11 @@ export default function SslView({ token, onShowToast }) {
 
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 409) {
+          onShowToast?.(data.error || 'Another SSL operation is already in progress. Please wait for it to finish.', 'info');
+          setIssueError(data.error);
+          return;
+        }
         throw new Error(data.error || 'SSL certificate provisioning failed.');
       }
 
@@ -183,6 +191,10 @@ export default function SslView({ token, onShowToast }) {
 
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 409) {
+          onShowToast?.(data.error || 'Another SSL operation is already in progress. Please wait for it to finish.', 'info');
+          return;
+        }
         throw new Error(data.error || `Renewal failed for ${domain}.`);
       }
 
@@ -221,6 +233,10 @@ export default function SslView({ token, onShowToast }) {
 
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 409) {
+          onShowToast?.(data.error || 'Another SSL operation is already in progress. Please wait for it to finish.', 'info');
+          return;
+        }
         throw new Error(data.error || 'Batch renewal failed.');
       }
 
@@ -259,6 +275,10 @@ export default function SslView({ token, onShowToast }) {
 
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 409) {
+          onShowToast?.(data.error || 'Another SSL operation is already in progress. Please wait for it to finish.', 'info');
+          return;
+        }
         throw new Error(data.error || `Failed to revoke certificate for ${revokeTargetDomain}.`);
       }
 
@@ -307,8 +327,14 @@ export default function SslView({ token, onShowToast }) {
               SSL & Let's Encrypt Engine
             </h1>
             <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-              v1.14.1
+              v1.14.2
             </span>
+            {(isAnyActionRunning || certbotStatus?.isBusy) && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-medium rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 animate-pulse">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>Certbot running...</span>
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2 mt-1">
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
@@ -325,8 +351,8 @@ export default function SslView({ token, onShowToast }) {
         <div className="flex items-center gap-2.5">
           <button
             onClick={() => fetchData(true)}
-            disabled={isRefreshing}
-            className="px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#18181b] hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+            disabled={isRefreshing || isAnyActionRunning}
+            className="px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#18181b] hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:pointer-events-none"
             title="Refresh SSL certificates and Certbot state"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-emerald-500' : ''}`} />
@@ -337,8 +363,8 @@ export default function SslView({ token, onShowToast }) {
             <>
               <button
                 onClick={handleRenewAll}
-                disabled={isRenewingAll}
-                className="px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#18181b] hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
+                disabled={isRenewingAll || isAnyActionRunning}
+                className="px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#18181b] hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5 transition-colors disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
               >
                 {isRenewingAll ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500" />
@@ -350,7 +376,8 @@ export default function SslView({ token, onShowToast }) {
 
               <button
                 onClick={() => handleOpenIssueModal()}
-                className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-xs font-semibold text-white flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
+                disabled={isAnyActionRunning}
+                className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-xs font-semibold text-white flex items-center gap-1.5 shadow-xs transition-all cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Issue Certificate</span>
@@ -714,7 +741,8 @@ export default function SslView({ token, onShowToast }) {
                           {!isSecured ? (
                             <button
                               onClick={() => handleOpenIssueModal(item.domain)}
-                              className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
+                              disabled={isAnyActionRunning}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1 shadow-2xs transition-colors cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
                             >
                               <Plus className="w-3 h-3" />
                               <span>Issue SSL</span>
@@ -723,9 +751,9 @@ export default function SslView({ token, onShowToast }) {
                             <>
                               <button
                                 onClick={() => handleRenewSingle(item.domain, false)}
-                                disabled={isRenewingThis}
+                                disabled={isRenewingThis || isAnyActionRunning}
                                 title="Evaluate and renew certificate (if <30 days remaining)"
-                                className="px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 text-xs font-medium flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
+                                className="px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 text-xs font-medium flex items-center gap-1 transition-colors disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
                               >
                                 {isRenewingThis ? (
                                   <Loader2 className="w-3 h-3 animate-spin text-emerald-500" />
@@ -737,9 +765,9 @@ export default function SslView({ token, onShowToast }) {
 
                               <button
                                 onClick={() => handleOpenForceRenewModal(item.domain)}
-                                disabled={isRenewingThis}
+                                disabled={isRenewingThis || isAnyActionRunning}
                                 title="Force renewal immediately (override 30-day limit)"
-                                className="px-2 py-1.5 rounded-lg border border-amber-200 dark:border-amber-900/40 bg-amber-50/30 dark:bg-amber-950/20 hover:bg-amber-100/60 dark:hover:bg-amber-900/40 text-amber-600 dark:text-amber-400 text-xs font-medium flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
+                                className="px-2 py-1.5 rounded-lg border border-amber-200 dark:border-amber-900/40 bg-amber-50/30 dark:bg-amber-950/20 hover:bg-amber-100/60 dark:hover:bg-amber-900/40 text-amber-600 dark:text-amber-400 text-xs font-medium flex items-center gap-1 transition-colors disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
                               >
                                 <Zap className="w-3 h-3 text-amber-500" />
                                 <span className="hidden sm:inline">Force</span>
@@ -747,8 +775,9 @@ export default function SslView({ token, onShowToast }) {
 
                               <button
                                 onClick={() => handleOpenRevokeModal(item.domain)}
+                                disabled={isAnyActionRunning}
                                 title="Revoke certificate and downgrade vHost to HTTP"
-                                className="px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-600 dark:text-rose-400 text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer"
+                                className="px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-600 dark:text-rose-400 text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
                               >
                                 <Trash2 className="w-3 h-3" />
                                 <span className="hidden sm:inline">Revoke</span>
@@ -864,8 +893,8 @@ export default function SslView({ token, onShowToast }) {
                 </button>
                 <button
                   type="submit"
-                  disabled={isIssuing}
-                  className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-xs font-semibold text-white flex items-center gap-2 shadow-xs transition-all disabled:opacity-50 cursor-pointer"
+                  disabled={isIssuing || isAnyActionRunning}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-xs font-semibold text-white flex items-center gap-2 shadow-xs transition-all disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
                 >
                   {isIssuing ? (
                     <>
@@ -936,8 +965,8 @@ export default function SslView({ token, onShowToast }) {
                 <button
                   type="button"
                   onClick={handleRevokeConfirm}
-                  disabled={isRevoking}
-                  className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-95 text-xs font-semibold text-white flex items-center gap-2 shadow-xs transition-all disabled:opacity-50 cursor-pointer"
+                  disabled={isRevoking || isAnyActionRunning}
+                  className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-95 text-xs font-semibold text-white flex items-center gap-2 shadow-xs transition-all disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
                 >
                   {isRevoking ? (
                     <>
@@ -1020,8 +1049,8 @@ export default function SslView({ token, onShowToast }) {
                     setForceRenewModalOpen(false);
                     await handleRenewSingle(dom, true);
                   }}
-                  disabled={renewingDomain === forceRenewTargetDomain}
-                  className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-95 text-xs font-semibold text-white flex items-center gap-2 shadow-xs transition-all disabled:opacity-50 cursor-pointer"
+                  disabled={renewingDomain === forceRenewTargetDomain || isAnyActionRunning}
+                  className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-95 text-xs font-semibold text-white flex items-center gap-2 shadow-xs transition-all disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
                 >
                   {renewingDomain === forceRenewTargetDomain ? (
                     <>

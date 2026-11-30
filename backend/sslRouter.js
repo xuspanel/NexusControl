@@ -9,6 +9,35 @@ const auditLogger = require('./auditLogger');
  * Upstream guarded by authMiddleware and requireRole(['superadmin', 'operator'])
  */
 
+/**
+ * Helper to map Certbot error types into standard HTTP status codes
+ */
+function handleSslError(err, res) {
+  const isBusy = err.status === 409 || err.isBusy || (err.message && err.message.includes('Another SSL operation is already in progress'));
+  const isTimeout = err.code === 'ETIMEDOUT' || err.killed || (err.message && (err.message.includes('timed out') || err.message.includes('ETIMEDOUT')));
+
+  if (isBusy) {
+    return res.status(409).json({
+      error: 'Another SSL operation is already in progress. Please wait for it to finish.',
+      isBusy: true
+    });
+  }
+
+  if (isTimeout) {
+    return res.status(504).json({
+      error: 'Certbot operation timed out after 120 seconds. Please check port 80 accessibility and DNS records.',
+      isTimeout: true
+    });
+  }
+
+  const statusCode = err.isDnsWarning ? 422 : (err.status || 400);
+  return res.status(statusCode).json({
+    error: err.message,
+    isDnsWarning: !!err.isDnsWarning,
+    dnsCheck: err.dnsCheck || null
+  });
+}
+
 // 1. GET /status: Certbot installation & auto-renewal timer status
 router.get('/status', async (req, res) => {
   try {
@@ -150,12 +179,7 @@ router.post('/provision', async (req, res) => {
 
     res.json(result);
   } catch (err) {
-    const status = err.isDnsWarning ? 422 : 400;
-    res.status(status).json({
-      error: err.message,
-      isDnsWarning: !!err.isDnsWarning,
-      dnsCheck: err.dnsCheck || null
-    });
+    handleSslError(err, res);
   }
 });
 
@@ -192,7 +216,7 @@ router.post('/renew', async (req, res) => {
 
     res.json(result);
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    handleSslError(err, res);
   }
 });
 
@@ -222,7 +246,7 @@ router.delete('/:domain', async (req, res) => {
 
     res.json(result);
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    handleSslError(err, res);
   }
 });
 

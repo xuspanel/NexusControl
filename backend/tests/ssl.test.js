@@ -161,6 +161,44 @@ Congratulations, all renewals succeeded. The following certs have been renewed:
       }
     });
 
+    test('Concurrent renewCert calls reject with 409 Conflict without spawning duplicate processes', async () => {
+      const childProcess = require('node:child_process');
+      let resolveExec;
+      const execSpy = jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
+        const callback = typeof opts === 'function' ? opts : cb;
+        if (cmd === 'certbot' && args && args[0] === 'renew') {
+          resolveExec = () => callback(null, { stdout: 'Congratulations, all renewals succeeded.\n(success)', stderr: '' });
+          return;
+        }
+        callback(null, { stdout: '/usr/bin/certbot\nactive\n', stderr: '' });
+      });
+
+      const origReload = vhostEngine.reloadNginx;
+      vhostEngine.reloadNginx = jest.fn().mockResolvedValue({ ok: true });
+
+      try {
+        const call1 = sslEngine.renewCert('example.com', { force: true });
+        // Let event loop tick so call1 acquires mutex
+        await new Promise(r => setImmediate(r));
+        expect(sslEngine.isCertbotBusy()).toBe(true);
+
+        await expect(sslEngine.renewCert('example.com', { force: true })).rejects.toMatchObject({
+          status: 409,
+          isBusy: true,
+          message: expect.stringContaining('already in progress')
+        });
+
+        // Resolve first call
+        if (resolveExec) resolveExec();
+        const res1 = await call1;
+        expect(res1.renewed).toBe(true);
+        expect(sslEngine.isCertbotBusy()).toBe(false);
+      } finally {
+        execSpy.mockRestore();
+        vhostEngine.reloadNginx = origReload;
+      }
+    });
+
     test('checkCertbotStatus returns structured environment status', async () => {
       const status = await sslEngine.checkCertbotStatus();
       expect(status).toHaveProperty('isInstalled');
@@ -266,6 +304,69 @@ Congratulations, all renewals succeeded. The following certs have been renewed:
       // For dev.xus.me which is not yet due for renewal, skipped should be true
       expect(res.body.skipped).toBe(true);
       expect(res.body.renewed).toBe(false);
+    });
+
+    test('POST /api/ssl/renew returns HTTP 409 Conflict when another SSL operation is running', async () => {
+      const childProcess = require('node:child_process');
+      let resolveExec;
+      const execSpy = jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
+        const callback = typeof opts === 'function' ? opts : cb;
+        if (cmd === 'certbot' && args && args[0] === 'renew') {
+          resolveExec = () => callback(null, { stdout: 'Congratulations, all renewals succeeded.\n(success)', stderr: '' });
+          return;
+        }
+        callback(null, { stdout: '/usr/bin/certbot\nactive\n', stderr: '' });
+      });
+
+      const origReload = vhostEngine.reloadNginx;
+      vhostEngine.reloadNginx = jest.fn().mockResolvedValue({ ok: true });
+
+      try {
+        const call1 = sslEngine.renewCert('example.com', { force: true });
+        await new Promise(r => setImmediate(r));
+
+        const resConflict = await request(app)
+          .post('/api/ssl/renew')
+          .set(superadminHeaders)
+          .send({ domain: 'example.com', force: true });
+
+        expect(resConflict.status).toBe(409);
+        expect(resConflict.body.isBusy).toBe(true);
+        expect(resConflict.body.error).toContain('already in progress');
+
+        if (resolveExec) resolveExec();
+        await call1;
+      } finally {
+        execSpy.mockRestore();
+        vhostEngine.reloadNginx = origReload;
+      }
+    });
+
+    test('POST /api/ssl/renew maps process timeout to HTTP 504 Gateway Timeout', async () => {
+      const childProcess = require('node:child_process');
+      const execSpy = jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
+        const callback = typeof opts === 'function' ? opts : cb;
+        if (cmd === 'certbot' && args && args[0] === 'renew') {
+          const err = new Error('Process timed out after 120000ms');
+          err.code = 'ETIMEDOUT';
+          err.killed = true;
+          return callback(err, null);
+        }
+        callback(null, { stdout: '/usr/bin/certbot\nactive\n', stderr: '' });
+      });
+
+      try {
+        const resTimeout = await request(app)
+          .post('/api/ssl/renew')
+          .set(superadminHeaders)
+          .send({ domain: 'example.com' });
+
+        expect(resTimeout.status).toBe(504);
+        expect(resTimeout.body.isTimeout).toBe(true);
+        expect(resTimeout.body.error).toContain('timed out after 120 seconds');
+      } finally {
+        execSpy.mockRestore();
+      }
     });
 
     test('DELETE /api/ssl/:domain validates domain format', async () => {

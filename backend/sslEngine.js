@@ -9,6 +9,13 @@ const vhostEngine = require('./vhostEngine');
 const LETSENCRYPT_LIVE_DIR = process.env.LETSENCRYPT_LIVE_DIR || '/etc/letsencrypt/live';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+// Module-level in-memory lock for Certbot operations
+let certbotBusy = false;
+
+function isCertbotBusy() {
+  return certbotBusy;
+}
+
 /**
  * Validate email address format strictly
  */
@@ -83,7 +90,8 @@ async function checkCertbotStatus() {
   return {
     isInstalled,
     autoRenewActive,
-    version
+    version,
+    isBusy: certbotBusy
   };
 }
 
@@ -241,17 +249,25 @@ async function provisionCert(domain, email, options = {}) {
     }
   }
 
-  // Run Certbot certonly with Nginx authenticator
-  const certbotArgs = [
-    'certonly',
-    '--nginx',
-    '--non-interactive',
-    '--agree-tos',
-    '-m', cleanEmail,
-    '-d', cleanDomain
-  ];
+  if (certbotBusy) {
+    const err = new Error('Another SSL operation is already in progress. Please wait for it to finish.');
+    err.status = 409;
+    err.isBusy = true;
+    throw err;
+  }
+  certbotBusy = true;
 
   try {
+    // Run Certbot certonly with Nginx authenticator
+    const certbotArgs = [
+      'certonly',
+      '--nginx',
+      '--non-interactive',
+      '--agree-tos',
+      '-m', cleanEmail,
+      '-d', cleanDomain
+    ];
+
     const { stdout } = await execFileAsync('certbot', certbotArgs, { timeout: 120000 });
 
     // Enable SSL in Nginx vHost and reload
@@ -279,8 +295,15 @@ async function provisionCert(domain, email, options = {}) {
       message: `SSL certificate successfully provisioned and HTTPS activated for ${cleanDomain}`
     };
   } catch (err) {
+    if (err.isBusy || err.status === 409 || err.isDnsWarning) throw err;
     const details = err.stderr || err.stdout || err.message;
-    throw new Error(`Certbot issuance failed for ${cleanDomain}:\n${details}`);
+    const finalErr = new Error(`Certbot issuance failed for ${cleanDomain}:\n${details}`);
+    if (err.code) finalErr.code = err.code;
+    if (err.killed) finalErr.killed = err.killed;
+    if (err.signal) finalErr.signal = err.signal;
+    throw finalErr;
+  } finally {
+    certbotBusy = false;
   }
 }
 
@@ -335,13 +358,21 @@ async function renewAll(options = {}) {
     throw new Error('Certbot is not installed on this system.');
   }
 
-  const certbotArgs = ['renew', '--non-interactive'];
-  if (options.force) {
-    certbotArgs.push('--force-renewal');
+  if (certbotBusy) {
+    const err = new Error('Another SSL operation is already in progress. Please wait for it to finish.');
+    err.status = 409;
+    err.isBusy = true;
+    throw err;
   }
+  certbotBusy = true;
 
   try {
-    const { stdout, stderr } = await execFileAsync('certbot', certbotArgs, { timeout: 180000 });
+    const certbotArgs = ['renew', '--non-interactive'];
+    if (options.force) {
+      certbotArgs.push('--force-renewal');
+    }
+
+    const { stdout, stderr } = await execFileAsync('certbot', certbotArgs, { timeout: 120000 });
     const outcome = parseRenewalOutcome(stdout, stderr);
 
     if (outcome.renewed) {
@@ -356,8 +387,15 @@ async function renewAll(options = {}) {
       output: outcome.output
     };
   } catch (err) {
+    if (err.isBusy || err.status === 409) throw err;
     const details = err.stderr || err.stdout || err.message;
-    throw new Error(`Certbot renewal failed:\n${details}`);
+    const finalErr = new Error(`Certbot renewal failed:\n${details}`);
+    if (err.code) finalErr.code = err.code;
+    if (err.killed) finalErr.killed = err.killed;
+    if (err.signal) finalErr.signal = err.signal;
+    throw finalErr;
+  } finally {
+    certbotBusy = false;
   }
 }
 
@@ -372,13 +410,21 @@ async function renewCert(domain, options = {}) {
     throw new Error('Certbot is not installed on this system.');
   }
 
-  const certbotArgs = ['renew', '--cert-name', cleanDomain, '--non-interactive'];
-  if (options.force) {
-    certbotArgs.push('--force-renewal');
+  if (certbotBusy) {
+    const err = new Error('Another SSL operation is already in progress. Please wait for it to finish.');
+    err.status = 409;
+    err.isBusy = true;
+    throw err;
   }
+  certbotBusy = true;
 
   try {
-    const { stdout, stderr } = await execFileAsync('certbot', certbotArgs, { timeout: 180000 });
+    const certbotArgs = ['renew', '--cert-name', cleanDomain, '--non-interactive'];
+    if (options.force) {
+      certbotArgs.push('--force-renewal');
+    }
+
+    const { stdout, stderr } = await execFileAsync('certbot', certbotArgs, { timeout: 120000 });
     const outcome = parseRenewalOutcome(stdout, stderr, cleanDomain);
 
     if (outcome.renewed) {
@@ -394,8 +440,15 @@ async function renewCert(domain, options = {}) {
       output: outcome.output
     };
   } catch (err) {
+    if (err.isBusy || err.status === 409) throw err;
     const details = err.stderr || err.stdout || err.message;
-    throw new Error(`Certbot renewal failed for ${cleanDomain}:\n${details}`);
+    const finalErr = new Error(`Certbot renewal failed for ${cleanDomain}:\n${details}`);
+    if (err.code) finalErr.code = err.code;
+    if (err.killed) finalErr.killed = err.killed;
+    if (err.signal) finalErr.signal = err.signal;
+    throw finalErr;
+  } finally {
+    certbotBusy = false;
   }
 }
 
@@ -413,46 +466,59 @@ async function revokeCert(domain) {
     throw new Error('Certbot is not installed on this system.');
   }
 
-  // Determine certificate file path
-  let certPath = path.join(LETSENCRYPT_LIVE_DIR, cleanDomain, 'cert.pem');
-  if (!fs.existsSync(certPath)) {
-    certPath = path.join(LETSENCRYPT_LIVE_DIR, cleanDomain, 'fullchain.pem');
+  if (certbotBusy) {
+    const err = new Error('Another SSL operation is already in progress. Please wait for it to finish.');
+    err.status = 409;
+    err.isBusy = true;
+    throw err;
   }
+  certbotBusy = true;
 
-  let revokeError = null;
-  if (fs.existsSync(certPath)) {
-    try {
-      await execFileAsync(
-        'certbot',
-        ['revoke', '--cert-path', certPath, '--delete-after-revoke', '--non-interactive'],
-        { timeout: 60000 }
-      );
-    } catch (err) {
-      revokeError = err.stderr || err.stdout || err.message;
-      // Even if certbot revoke reports already revoked, we proceed to downgrade Nginx
-    }
-  }
-
-  // Downgrade vHost to HTTP-only so Nginx does not fail
   try {
-    await vhostEngine.disableSsl(cleanDomain);
-  } catch (downgradeErr) {
-    console.warn(`[sslEngine] Warning when disabling SSL for ${cleanDomain}:`, downgradeErr.message);
+    // Determine certificate file path
+    let certPath = path.join(LETSENCRYPT_LIVE_DIR, cleanDomain, 'cert.pem');
+    if (!fs.existsSync(certPath)) {
+      certPath = path.join(LETSENCRYPT_LIVE_DIR, cleanDomain, 'fullchain.pem');
+    }
+
+    let revokeError = null;
+    if (fs.existsSync(certPath)) {
+      try {
+        await execFileAsync(
+          'certbot',
+          ['revoke', '--cert-path', certPath, '--delete-after-revoke', '--non-interactive'],
+          { timeout: 120000 }
+        );
+      } catch (err) {
+        revokeError = err.stderr || err.stdout || err.message;
+        // Even if certbot revoke reports already revoked, we proceed to downgrade Nginx
+      }
+    }
+
+    // Downgrade vHost to HTTP-only so Nginx does not fail
+    try {
+      await vhostEngine.disableSsl(cleanDomain);
+    } catch (downgradeErr) {
+      console.warn(`[sslEngine] Warning when disabling SSL for ${cleanDomain}:`, downgradeErr.message);
+    }
+
+    await vhostEngine.reloadNginx();
+
+    return {
+      success: true,
+      domain: cleanDomain,
+      revocationWarning: revokeError,
+      message: `SSL certificate for ${cleanDomain} revoked and vHost reverted to HTTP-only.`
+    };
+  } finally {
+    certbotBusy = false;
   }
-
-  await vhostEngine.reloadNginx();
-
-  return {
-    success: true,
-    domain: cleanDomain,
-    revocationWarning: revokeError,
-    message: `SSL certificate for ${cleanDomain} revoked and vHost reverted to HTTP-only.`
-  };
 }
 
 module.exports = {
   isValidEmail,
   checkCertbotStatus,
+  isCertbotBusy,
   parseCertificatesOutput,
   parseRenewalOutcome,
   getCertificates,

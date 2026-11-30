@@ -5,6 +5,14 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.14.2] - 2026-11-30
+
+### Fixed
+- **Fixed:** Resolved 504 Gateway Timeout and "Another instance of Certbot is already running" lock collisions by introducing an in-memory Mutex lock (`certbotBusy`) across all Certbot mutations (`provisionCert`, `renewCert`, `renewAll`, `revokeCert`).
+- **Fixed:** Added typed HTTP `409 Conflict` response with defensive status indicator and info toast when a concurrent SSL mutation is requested while another is in flight.
+- **Fixed:** Added explicit 120-second execution timeout (`timeout: 120000`) to all Certbot subprocess spawns to ensure hung processes receive `SIGTERM` and release system lockfiles, mapped to HTTP `504 Gateway Timeout` with clear diagnostic remediation steps.
+- **UI/UX:** Globally disabled Issue, Renew, Force Renew, Revoke, and Renew All buttons while any SSL mutation is running, alongside a pulsing `"Certbot running..."` header status indicator.
+
 ## [v1.14.1] - 2026-11-30
 
 ### Fixed

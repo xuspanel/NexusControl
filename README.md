@@ -5,7 +5,7 @@
 [![Architecture](https://img.shields.io/badge/Arch-x86__64%20%7C%20aarch64-8957e5?style=flat-square)](https://github.com/xuspanel/NexusControl)
 [![Memory Footprint](https://img.shields.io/badge/Memory%20Footprint-~35MB%20RAM-emerald?style=flat-square)](https://github.com/xuspanel/NexusControl)
 [![WireGuard](https://img.shields.io/badge/VPN-Zero%20Trust%20WireGuard-88171a?style=flat-square&logo=wireguard)](https://www.wireguard.com/)
-[![Tests](https://img.shields.io/badge/Test%20Suites-20%20Passed%20%7C%20231%20Tests-success?style=flat-square)](https://github.com/xuspanel/NexusControl)
+[![Tests](https://img.shields.io/badge/Test%20Suites-20%20Passed%20%7C%20239%20Tests-success?style=flat-square)](https://github.com/xuspanel/NexusControl)
 
 **NexusControl** is an ultra-lightweight, zero-bloat, enterprise-grade Linux VPS control plane, monitoring platform, and operations engine. Built directly on native Linux kernel primitives and modern Node.js v22 APIs, NexusControl delivers real-time host telemetry, zero-trust WireGuard mesh VPN management, fine-grained access control (FGAC), Docker socket orchestration, atomic Nginx virtual host management, cryptographic audit logging, streaming disaster recovery, and in-browser root terminals with tmux-style session persistence.
 
@@ -115,10 +115,13 @@ NexusControl features a native, host-level WireGuard mesh VPN engine (`backend/w
 - **Smart Port Inspector & Auto-Allocator:** Scans local TCP sockets using native `node:net` and cross-references existing allocated ports across all managed vHosts, auto-suggesting free ports in the 8080–9999 range.
 - **Automated Let's Encrypt SSL Engine:** Pre-flight DNS validation checks domain A-records against the host's public IP before invoking Certbot for zero-failure SSL issuance.
 
-### 🔒 Automated SSL & Let's Encrypt Engine (v1.14.0)
+### 🔒 Automated SSL & Let's Encrypt Engine (v1.14.3)
 NexusControl features a native Certbot & ACME orchestration engine (`backend/sslEngine.js`) for end-to-end HTTPS certificate lifecycle management:
+- **Asynchronous FIFO Job Queue:** Serializes Certbot operations (`queued`, `running`, `completed`, `skipped`, `failed`) via an in-memory queue with HTTP `202 Accepted` non-blocking endpoints, live job tracking, and a 180s hard execution timeout to eliminate lockfile collisions (`Another instance of Certbot is already running`) and 504 Gateway Timeouts.
+- **Self-Healing Webroot Migration:** Detects legacy Certbot `authenticator = webroot` renewal configurations and automatically re-provisions using `--nginx`, resolving 403 Forbidden challenge failures during renewals.
+- **ACME Challenge Protection:** Virtual host template prioritizes `location ^~ /.well-known/acme-challenge/ { allow all; }` ahead of dotfile deny filters and IP whitelists.
 - **1-Click Certificate Issuance & Renewal:** Issues X.509 Let's Encrypt certificates using `--nginx` authenticator with automatic HTTP/2 staging, modern TLSv1.2/TLSv1.3 cipher suites, and atomic 301 HTTPS redirection.
-- **Certificate Lifecycle Dashboard:** Real-time visibility into all domain certificates with status indicators (`Secured`, `Expiring Soon`, `Expired`, `HTTP Only`), days-remaining countdown bars, and auto-renewal timer daemon tracking (`certbot.timer`).
+- **Certificate Lifecycle Dashboard:** Real-time visibility into all domain certificates with status indicators (`Secured`, `Expiring Soon`, `Expired`, `HTTP Only`), days-remaining countdown bars, live asynchronous queue monitor, and auto-renewal timer daemon tracking (`certbot.timer`).
 - **Web Apps Hub Auto-SSL Hook:** Automatically provisions and activates HTTPS certificates for newly deployed applications (WordPress, Nextcloud, Ghost, etc.) during 1-Click deployment.
 - **Safe Revocation & HTTP Fallback:** Revokes certificates via ACME and automatically downgrades Nginx virtual hosts back to clean HTTP port 80 to eliminate downtime.
 

@@ -145,8 +145,9 @@ server {
     listen [::]:80;
     server_name ${domain};
 
-    # Let's Encrypt ACME HTTP-01 Challenge Directory
-    location /.well-known/acme-challenge/ {
+    # Let's Encrypt ACME HTTP-01 Challenge Directory (exempt from regex dotfile filters & IP restrictions)
+    location ^~ /.well-known/acme-challenge/ {
+        allow all;
         root /var/www/html;
     }
 
@@ -167,8 +168,9 @@ server {
     ssl_ciphers HIGH:!aNULL:!MD5;
     ssl_prefer_server_ciphers on;
 
-    # Let's Encrypt ACME HTTP-01 Challenge Directory
-    location /.well-known/acme-challenge/ {
+    # Let's Encrypt ACME HTTP-01 Challenge Directory (exempt from regex dotfile filters & IP restrictions)
+    location ^~ /.well-known/acme-challenge/ {
+        allow all;
         root /var/www/html;
     }
 
@@ -189,8 +191,9 @@ server {
     listen [::]:80;
     server_name ${domain};
 
-    # Let's Encrypt ACME HTTP-01 Challenge Directory
-    location /.well-known/acme-challenge/ {
+    # Let's Encrypt ACME HTTP-01 Challenge Directory (exempt from regex dotfile filters & IP restrictions)
+    location ^~ /.well-known/acme-challenge/ {
+        allow all;
         root /var/www/html;
     }
 

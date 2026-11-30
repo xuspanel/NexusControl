@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Shield,
   ShieldCheck,
@@ -61,10 +61,98 @@ export default function SslView({ token, onShowToast }) {
   const [renewingDomain, setRenewingDomain] = useState(null);
   const [copiedKey, setCopiedKey] = useState(null);
 
+  // Active Asynchronous FIFO Jobs
+  const [activeJobs, setActiveJobs] = useState([]);
+  const activePollers = useRef(new Set());
+
   // Global concurrency guard
   const isAnyActionRunning = isIssuing || isRevoking || isRenewingAll || Boolean(renewingDomain);
 
-  // Fetch status & certificates
+  // Poll a single background job until completed, skipped, or failed
+  const trackJob = useCallback((jobId, actionType, domain) => {
+    if (!jobId) return;
+
+    setActiveJobs((prev) => {
+      if (prev.some((j) => j.id === jobId)) return prev;
+      return [
+        {
+          id: jobId,
+          type: actionType,
+          domain: domain || 'all',
+          status: 'queued',
+          message: 'Queued in FIFO worker...',
+          createdAt: new Date().toISOString()
+        },
+        ...prev
+      ];
+    });
+
+    if (activePollers.current.has(jobId)) return;
+    activePollers.current.add(jobId);
+
+    const interval = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/ssl/jobs/${jobId}?t=${Date.now()}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+
+        if (!res.ok) {
+          if (res.status === 404) {
+            clearInterval(interval);
+            activePollers.current.delete(jobId);
+            setActiveJobs((prev) => prev.filter((j) => j.id !== jobId));
+          }
+          return;
+        }
+
+        const job = await res.json();
+        setActiveJobs((prev) =>
+          prev.map((j) => (j.id === jobId ? { ...j, ...job } : j))
+        );
+
+        if (job.status === 'completed') {
+          clearInterval(interval);
+          activePollers.current.delete(jobId);
+          if (job.selfHealed) {
+            onShowToast?.(
+              job.message || `Certificate for ${job.domain} renewed and auto-migrated from legacy webroot!`,
+              'success'
+            );
+          } else {
+            onShowToast?.(job.message || `SSL ${job.type} completed for ${job.domain}!`, 'success');
+          }
+          fetchData(true);
+          setTimeout(() => {
+            setActiveJobs((prev) => prev.filter((j) => j.id !== jobId));
+          }, 3500);
+        } else if (job.status === 'skipped') {
+          clearInterval(interval);
+          activePollers.current.delete(jobId);
+          onShowToast?.(
+            job.message || `Certificate for ${job.domain} not yet due for renewal (>30 days remaining).`,
+            'warning'
+          );
+          setTimeout(() => {
+            setActiveJobs((prev) => prev.filter((j) => j.id !== jobId));
+          }, 3500);
+        } else if (job.status === 'failed') {
+          clearInterval(interval);
+          activePollers.current.delete(jobId);
+          onShowToast?.(
+            job.error || job.message || `SSL ${job.type} failed for ${job.domain}.`,
+            'error'
+          );
+          setTimeout(() => {
+            setActiveJobs((prev) => prev.filter((j) => j.id !== jobId));
+          }, 5000);
+        }
+      } catch (err) {
+        console.warn(`[SSL] Polling error for job ${jobId}:`, err.message);
+      }
+    }, 2000);
+  }, [token, onShowToast, fetchData]);
+
+  // Fetch status, certificates & active jobs
   const fetchData = useCallback(async (isRefresh = false) => {
     if (isRefresh) {
       setIsRefreshing(true);
@@ -73,11 +161,14 @@ export default function SslView({ token, onShowToast }) {
     }
     const timestamp = Date.now();
     try {
-      const [statusRes, certsRes] = await Promise.all([
+      const [statusRes, certsRes, jobsRes] = await Promise.all([
         fetch(`/api/ssl/status?t=${timestamp}`, {
           headers: { Authorization: `Bearer ${token}` }
         }),
         fetch(`/api/ssl/certificates?t=${timestamp}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        }),
+        fetch(`/api/ssl/jobs?t=${timestamp}`, {
           headers: { Authorization: `Bearer ${token}` }
         })
       ]);
@@ -98,6 +189,18 @@ export default function SslView({ token, onShowToast }) {
         unsecuredCount: 0
       });
       setLastSynced(new Date());
+
+      // Track active jobs from server if any
+      if (jobsRes.ok) {
+        const jobsData = await jobsRes.json();
+        const pendingJobs = (jobsData.jobs || []).filter(
+          (j) => j.status === 'queued' || j.status === 'running'
+        );
+        for (const pj of pendingJobs) {
+          trackJob(pj.id, pj.type, pj.domain);
+        }
+      }
+
       if (isRefresh) {
         onShowToast?.('SSL certificates and status refreshed.', 'info');
       }
@@ -107,7 +210,7 @@ export default function SslView({ token, onShowToast }) {
       setLoading(false);
       setIsRefreshing(false);
     }
-  }, [token, onShowToast]);
+  }, [token, onShowToast, trackJob]);
 
   useEffect(() => {
     fetchData();
@@ -153,17 +256,17 @@ export default function SslView({ token, onShowToast }) {
 
       const data = await res.json();
       if (!res.ok) {
-        if (res.status === 409) {
-          onShowToast?.(data.error || 'Another SSL operation is already in progress. Please wait for it to finish.', 'info');
-          setIssueError(data.error);
-          return;
-        }
         throw new Error(data.error || 'SSL certificate provisioning failed.');
       }
 
-      onShowToast?.(`SSL certificate issued for ${issueDomain.trim()}`, 'success');
+      if (data.jobId) {
+        trackJob(data.jobId, 'provision', issueDomain.trim());
+        onShowToast?.(`SSL provisioning queued for ${issueDomain.trim()}. Processing in background...`, 'info');
+      } else {
+        onShowToast?.(`SSL certificate issued for ${issueDomain.trim()}`, 'success');
+        fetchData(true);
+      }
       setIssueModalOpen(false);
-      fetchData(true);
     } catch (err) {
       setIssueError(err.message);
     } finally {
@@ -191,26 +294,24 @@ export default function SslView({ token, onShowToast }) {
 
       const data = await res.json();
       if (!res.ok) {
-        if (res.status === 409) {
-          onShowToast?.(data.error || 'Another SSL operation is already in progress. Please wait for it to finish.', 'info');
-          return;
-        }
         throw new Error(data.error || `Renewal failed for ${domain}.`);
       }
 
-      if (data.skipped) {
-        onShowToast?.(
-          `Certificate not yet due for renewal (>30 days left). Use Force Renew to override.`,
-          'warning'
-        );
-        // Prompt with Force Renew modal for immediate admin override
-        setForceRenewTargetDomain(domain);
-        setForceRenewModalOpen(true);
-      } else if (data.renewed) {
-        onShowToast?.(`Certificate for ${domain} renewed successfully!`, 'success');
-        fetchData(true);
+      if (data.jobId) {
+        trackJob(data.jobId, force ? 'force_renew' : 'renew', domain);
+        onShowToast?.(`SSL renewal queued for ${domain}. Processing in background...`, 'info');
       } else {
-        onShowToast?.(data.message || `Renewal evaluated for ${domain}.`, 'info');
+        if (data.skipped) {
+          onShowToast?.(
+            `Certificate not yet due for renewal (>30 days left). Use Force Renew to override.`,
+            'warning'
+          );
+        } else if (data.renewed) {
+          onShowToast?.(`Certificate for ${domain} renewed successfully!`, 'success');
+          fetchData(true);
+        } else {
+          onShowToast?.(data.message || `Renewal evaluated for ${domain}.`, 'info');
+        }
       }
     } catch (err) {
       onShowToast?.(err.message, 'error');
@@ -233,23 +334,21 @@ export default function SslView({ token, onShowToast }) {
 
       const data = await res.json();
       if (!res.ok) {
-        if (res.status === 409) {
-          onShowToast?.(data.error || 'Another SSL operation is already in progress. Please wait for it to finish.', 'info');
-          return;
-        }
         throw new Error(data.error || 'Batch renewal failed.');
       }
 
-      if (data.skipped) {
-        onShowToast?.(
-          'No certificates were due for renewal (>30 days remaining).',
-          'warning'
-        );
-      } else if (data.renewed) {
-        onShowToast?.('All eligible certificates renewed successfully!', 'success');
-        fetchData(true);
+      if (data.jobId) {
+        trackJob(data.jobId, 'renew_all', 'all');
+        onShowToast?.('Batch SSL renewal queued in FIFO worker. Processing...', 'info');
       } else {
-        onShowToast?.(data.message || 'Renewal evaluated.', 'info');
+        if (data.skipped) {
+          onShowToast?.('No certificates were due for renewal (>30 days remaining).', 'warning');
+        } else if (data.renewed) {
+          onShowToast?.('All eligible certificates renewed successfully!', 'success');
+          fetchData(true);
+        } else {
+          onShowToast?.(data.message || 'Renewal evaluated.', 'info');
+        }
       }
     } catch (err) {
       onShowToast?.(err.message, 'error');
@@ -275,16 +374,17 @@ export default function SslView({ token, onShowToast }) {
 
       const data = await res.json();
       if (!res.ok) {
-        if (res.status === 409) {
-          onShowToast?.(data.error || 'Another SSL operation is already in progress. Please wait for it to finish.', 'info');
-          return;
-        }
         throw new Error(data.error || `Failed to revoke certificate for ${revokeTargetDomain}.`);
       }
 
-      onShowToast?.(`Certificate for ${revokeTargetDomain} revoked. vHost reverted to HTTP.`, 'info');
+      if (data.jobId) {
+        trackJob(data.jobId, 'revoke', revokeTargetDomain);
+        onShowToast?.(`SSL revocation queued for ${revokeTargetDomain}. Processing...`, 'info');
+      } else {
+        onShowToast?.(`Certificate for ${revokeTargetDomain} revoked. vHost reverted to HTTP.`, 'info');
+        fetchData(true);
+      }
       setRevokeModalOpen(false);
-      fetchData(true);
     } catch (err) {
       onShowToast?.(err.message, 'error');
     } finally {
@@ -327,12 +427,12 @@ export default function SslView({ token, onShowToast }) {
               SSL & Let's Encrypt Engine
             </h1>
             <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-              v1.14.2
+              v1.14.3
             </span>
-            {(isAnyActionRunning || certbotStatus?.isBusy) && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-medium rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 animate-pulse">
-                <Loader2 className="w-3 h-3 animate-spin" />
-                <span>Certbot running...</span>
+            {activeJobs.length > 0 && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-medium rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 animate-pulse">
+                <Loader2 className="w-3 h-3 animate-spin text-emerald-500" />
+                <span>{activeJobs.length} active job{activeJobs.length > 1 ? 's' : ''} in queue</span>
               </span>
             )}
           </div>
@@ -448,6 +548,91 @@ export default function SslView({ token, onShowToast }) {
                 sudo dnf install certbot python3-certbot-nginx
               </code>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Active Asynchronous FIFO Jobs Banner */}
+      {activeJobs.length > 0 && (
+        <div className="p-4 rounded-2xl bg-zinc-50/80 dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-emerald-500 animate-pulse" />
+              <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 uppercase tracking-wider font-mono">
+                Active SSL Jobs (Async FIFO Queue)
+              </h3>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                {activeJobs.length} serialized
+              </span>
+            </div>
+            <span className="text-[11px] text-zinc-400 font-mono hidden sm:inline">
+              Self-Healing Worker Active • Hard 180s Timeout Guard
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {activeJobs.map((job) => {
+              const isRunning = job.status === 'running';
+              const isQueued = job.status === 'queued';
+              const isDone = job.status === 'completed';
+              const isSkipped = job.status === 'skipped';
+
+              return (
+                <div
+                  key={job.id}
+                  className="p-3 rounded-xl bg-white dark:bg-[#18181b] border border-zinc-200 dark:border-zinc-800 shadow-2xs flex flex-col justify-between gap-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                      {job.domain}
+                    </span>
+                    <span className="capitalize px-1.5 py-0.5 rounded text-[10px] font-mono bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-700">
+                      {job.type}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px]">
+                    <div className="flex items-center gap-1.5">
+                      {isRunning ? (
+                        <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>Certbot Running</span>
+                        </span>
+                      ) : isQueued ? (
+                        <span className="flex items-center gap-1 text-amber-500 font-medium">
+                          <Clock className="w-3 h-3" />
+                          <span>Queued in FIFO</span>
+                        </span>
+                      ) : isDone ? (
+                        <span className="flex items-center gap-1 text-emerald-500 font-medium">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>{job.selfHealed ? 'Migrated & Done' : 'Completed'}</span>
+                        </span>
+                      ) : isSkipped ? (
+                        <span className="flex items-center gap-1 text-amber-500 font-medium">
+                          <AlertTriangle className="w-3 h-3" />
+                          <span>Skipped</span>
+                        </span>
+                      ) : (
+                        <span className="flex items-center gap-1 text-rose-500 font-medium">
+                          <AlertCircle className="w-3 h-3" />
+                          <span>Failed</span>
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-zinc-400 font-mono text-[10px]">
+                      {job.id.slice(-8)}
+                    </span>
+                  </div>
+
+                  {job.message && (
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate" title={job.message}>
+                      {job.message}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -629,6 +814,14 @@ export default function SslView({ token, onShowToast }) {
                               <span className="font-semibold text-zinc-900 dark:text-zinc-100 font-mono text-xs">
                                 {item.domain}
                               </span>
+                              {item.isLegacyWebroot && (
+                                <span
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20 shrink-0"
+                                  title="Uses legacy webroot authenticator. NexusControl will automatically self-heal and migrate this to Nginx on renewal."
+                                >
+                                  Legacy Webroot
+                                </span>
+                              )}
                               <a
                                 href={`${isSecured ? 'https' : 'http'}://${item.domain}`}
                                 target="_blank"

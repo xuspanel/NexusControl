@@ -199,6 +199,154 @@ Congratulations, all renewals succeeded. The following certs have been renewed:
       }
     });
 
+    test('inspectRenewalConfig detects webroot vs nginx authenticators accurately', async () => {
+      const fs = require('node:fs');
+      const origReadFile = fs.promises.readFile;
+      const origExists = fs.existsSync;
+
+      fs.existsSync = jest.fn((p) => p.includes('webroot.com.conf') || p.includes('nginx.com.conf'));
+      fs.promises.readFile = jest.fn(async (p) => {
+        if (p.includes('webroot.com.conf')) {
+          return '[renewalparams]\nauthenticator = webroot\nwebroot_path = /var/www/html,\n';
+        }
+        if (p.includes('nginx.com.conf')) {
+          return '[renewalparams]\nauthenticator = nginx\naccount = 12345\n';
+        }
+        throw new Error('File not found');
+      });
+
+      try {
+        const webrootRes = await sslEngine.inspectRenewalConfig('webroot.com');
+        expect(webrootRes.exists).toBe(true);
+        expect(webrootRes.isWebroot).toBe(true);
+        expect(webrootRes.authenticator).toBe('webroot');
+
+        const nginxRes = await sslEngine.inspectRenewalConfig('nginx.com');
+        expect(nginxRes.exists).toBe(true);
+        expect(nginxRes.isWebroot).toBe(false);
+        expect(nginxRes.authenticator).toBe('nginx');
+
+        const missingRes = await sslEngine.inspectRenewalConfig('missing.com');
+        expect(missingRes.exists).toBe(false);
+        expect(missingRes.isWebroot).toBe(false);
+      } finally {
+        fs.promises.readFile = origReadFile;
+        fs.existsSync = origExists;
+      }
+    });
+
+    test('renewCert auto-migrates from webroot when renewal config has authenticator = webroot', async () => {
+      const childProcess = require('node:child_process');
+      const fs = require('node:fs');
+      const origReadFile = fs.promises.readFile;
+      const origExists = fs.existsSync;
+      const origReload = vhostEngine.reloadNginx;
+      vhostEngine.reloadNginx = jest.fn().mockResolvedValue({ ok: true });
+
+      fs.existsSync = jest.fn((p) => p.includes('legacy-site.com.conf'));
+      fs.promises.readFile = jest.fn(async () => '[renewalparams]\nauthenticator = webroot\n');
+
+      let certonlyCalledWithNginx = false;
+      const execSpy = jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
+        const callback = typeof opts === 'function' ? opts : cb;
+        if (cmd === 'certbot' && args && args[0] === 'certonly' && args.includes('--nginx')) {
+          certonlyCalledWithNginx = true;
+          return callback(null, { stdout: 'Congratulations! Your certificate and chain have been saved at ...\n(success)', stderr: '' });
+        }
+        callback(null, { stdout: '/usr/bin/certbot\nactive\n', stderr: '' });
+      });
+
+      try {
+        const result = await sslEngine.renewCert('legacy-site.com');
+        expect(result.selfHealed).toBe(true);
+        expect(result.renewed).toBe(true);
+        expect(result.message).toContain('Auto-migrated from legacy webroot');
+        expect(certonlyCalledWithNginx).toBe(true);
+        expect(vhostEngine.reloadNginx).toHaveBeenCalled();
+      } finally {
+        execSpy.mockRestore();
+        fs.promises.readFile = origReadFile;
+        fs.existsSync = origExists;
+        vhostEngine.reloadNginx = origReload;
+      }
+    });
+
+    test('renewCert reactive self-healing triggers when certbot renew encounters 403 unauthorized challenge', async () => {
+      const childProcess = require('node:child_process');
+      const origReload = vhostEngine.reloadNginx;
+      vhostEngine.reloadNginx = jest.fn().mockResolvedValue({ ok: true });
+
+      let attempts = 0;
+      let certonlyMigrationTriggered = false;
+
+      const execSpy = jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
+        const callback = typeof opts === 'function' ? opts : cb;
+        if (cmd === 'certbot' && args && args[0] === 'renew') {
+          attempts++;
+          const err = new Error('Certbot failed: 403 Unauthorized: Invalid response from http://challenge.com/.well-known/acme-challenge/... authenticator: webroot');
+          err.stderr = '403 Unauthorized challenge verification failed using authenticator: webroot';
+          return callback(err, null);
+        }
+        if (cmd === 'certbot' && args && args[0] === 'certonly' && args.includes('--nginx')) {
+          certonlyMigrationTriggered = true;
+          return callback(null, { stdout: 'Successfully issued certificate via Nginx plugin', stderr: '' });
+        }
+        callback(null, { stdout: '/usr/bin/certbot\nactive\n', stderr: '' });
+      });
+
+      try {
+        const result = await sslEngine.renewCert('challenge.com');
+        expect(attempts).toBe(1);
+        expect(certonlyMigrationTriggered).toBe(true);
+        expect(result.selfHealed).toBe(true);
+        expect(result.renewed).toBe(true);
+        expect(result.message).toContain('Auto-migrated from legacy webroot');
+      } finally {
+        execSpy.mockRestore();
+        vhostEngine.reloadNginx = origReload;
+      }
+    });
+
+    test('FIFO Queue serializes multiple jobs and executes them sequentially', async () => {
+      const childProcess = require('node:child_process');
+      const executionOrder = [];
+
+      const execSpy = jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
+        const callback = typeof opts === 'function' ? opts : cb;
+        if (cmd === 'certbot' && args && (args[0] === 'renew' || args[0] === 'certonly')) {
+          const domainIdx = args.indexOf('-d') !== -1 ? args[args.indexOf('-d') + 1] : args[args.indexOf('--cert-name') + 1];
+          executionOrder.push(domainIdx || 'all');
+          return callback(null, { stdout: 'Congratulations, all renewals succeeded.\n(success)', stderr: '' });
+        }
+        callback(null, { stdout: '/usr/bin/certbot\nactive\n', stderr: '' });
+      });
+
+      const origReload = vhostEngine.reloadNginx;
+      vhostEngine.reloadNginx = jest.fn().mockResolvedValue({ ok: true });
+
+      try {
+        const job1 = sslEngine.enqueueSslJob('renew', { domain: 'site1.com', force: true });
+        const job2 = sslEngine.enqueueSslJob('renew', { domain: 'site2.com', force: true });
+
+        expect(job1.id).toBeTruthy();
+        expect(job2.id).toBeTruthy();
+
+        // Wait for worker to finish both jobs
+        let tries = 0;
+        while ((job1.status !== 'completed' || job2.status !== 'completed') && tries < 20) {
+          await new Promise(r => setTimeout(r, 50));
+          tries++;
+        }
+
+        expect(job1.status).toBe('completed');
+        expect(job2.status).toBe('completed');
+        expect(executionOrder).toEqual(['site1.com', 'site2.com']);
+      } finally {
+        execSpy.mockRestore();
+        vhostEngine.reloadNginx = origReload;
+      }
+    });
+
     test('checkCertbotStatus returns structured environment status', async () => {
       const status = await sslEngine.checkCertbotStatus();
       expect(status).toHaveProperty('isInstalled');
@@ -291,82 +439,64 @@ Congratulations, all renewals succeeded. The following certs have been renewed:
       expect(resBad.body.error).toContain('Invalid domain format');
     });
 
-    test('POST /api/ssl/renew returns structured outcome { renewed, skipped, message }', async () => {
+    test('POST /api/ssl/provision enqueues job and returns HTTP 202 Accepted', async () => {
+      const res = await request(app)
+        .post('/api/ssl/provision')
+        .set(superadminHeaders)
+        .send({ domain: 'async-prov.example.com', email: 'admin@example.com' });
+
+      expect(res.status).toBe(202);
+      expect(res.body).toHaveProperty('jobId');
+      expect(res.body.status).toBe('queued');
+      expect(res.body.domain).toBe('async-prov.example.com');
+    });
+
+    test('POST /api/ssl/renew enqueues renewal job and returns HTTP 202 Accepted', async () => {
       const res = await request(app)
         .post('/api/ssl/renew')
         .set(superadminHeaders)
         .send({ domain: 'dev.xus.me' });
 
-      expect(res.status).toBe(200);
-      expect(res.body).toHaveProperty('renewed');
-      expect(res.body).toHaveProperty('skipped');
-      expect(res.body).toHaveProperty('message');
-      // For dev.xus.me which is not yet due for renewal, skipped should be true
-      expect(res.body.skipped).toBe(true);
-      expect(res.body.renewed).toBe(false);
+      expect(res.status).toBe(202);
+      expect(res.body).toHaveProperty('jobId');
+      expect(res.body.status).toBe('queued');
+      expect(res.body.domain).toBe('dev.xus.me');
     });
 
-    test('POST /api/ssl/renew returns HTTP 409 Conflict when another SSL operation is running', async () => {
-      const childProcess = require('node:child_process');
-      let resolveExec;
-      const execSpy = jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
-        const callback = typeof opts === 'function' ? opts : cb;
-        if (cmd === 'certbot' && args && args[0] === 'renew') {
-          resolveExec = () => callback(null, { stdout: 'Congratulations, all renewals succeeded.\n(success)', stderr: '' });
-          return;
-        }
-        callback(null, { stdout: '/usr/bin/certbot\nactive\n', stderr: '' });
-      });
+    test('GET /api/ssl/jobs and GET /api/ssl/jobs/:jobId track asynchronous job lifecycle', async () => {
+      const resList = await request(app)
+        .get('/api/ssl/jobs')
+        .set(superadminHeaders);
 
-      const origReload = vhostEngine.reloadNginx;
-      vhostEngine.reloadNginx = jest.fn().mockResolvedValue({ ok: true });
+      expect(resList.status).toBe(200);
+      expect(resList.body).toHaveProperty('jobs');
+      expect(Array.isArray(resList.body.jobs)).toBe(true);
 
-      try {
-        const call1 = sslEngine.renewCert('example.com', { force: true });
-        await new Promise(r => setImmediate(r));
+      const res404 = await request(app)
+        .get('/api/ssl/jobs/nonexistent_job_123')
+        .set(superadminHeaders);
 
-        const resConflict = await request(app)
-          .post('/api/ssl/renew')
-          .set(superadminHeaders)
-          .send({ domain: 'example.com', force: true });
+      expect(res404.status).toBe(404);
 
-        expect(resConflict.status).toBe(409);
-        expect(resConflict.body.isBusy).toBe(true);
-        expect(resConflict.body.error).toContain('already in progress');
+      // Create a test job and fetch it
+      const queuedJob = sslEngine.enqueueSslJob('renew', { domain: 'check-job.com' });
+      const resJob = await request(app)
+        .get(`/api/ssl/jobs/${queuedJob.id}`)
+        .set(superadminHeaders);
 
-        if (resolveExec) resolveExec();
-        await call1;
-      } finally {
-        execSpy.mockRestore();
-        vhostEngine.reloadNginx = origReload;
-      }
+      expect(resJob.status).toBe(200);
+      expect(resJob.body.id).toBe(queuedJob.id);
+      expect(resJob.body.domain).toBe('check-job.com');
     });
 
-    test('POST /api/ssl/renew maps process timeout to HTTP 504 Gateway Timeout', async () => {
-      const childProcess = require('node:child_process');
-      const execSpy = jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
-        const callback = typeof opts === 'function' ? opts : cb;
-        if (cmd === 'certbot' && args && args[0] === 'renew') {
-          const err = new Error('Process timed out after 120000ms');
-          err.code = 'ETIMEDOUT';
-          err.killed = true;
-          return callback(err, null);
-        }
-        callback(null, { stdout: '/usr/bin/certbot\nactive\n', stderr: '' });
-      });
+    test('DELETE /api/ssl/:domain enqueues revocation job and returns HTTP 202 Accepted', async () => {
+      const res = await request(app)
+        .delete('/api/ssl/revoke-test.example.com')
+        .set(superadminHeaders);
 
-      try {
-        const resTimeout = await request(app)
-          .post('/api/ssl/renew')
-          .set(superadminHeaders)
-          .send({ domain: 'example.com' });
-
-        expect(resTimeout.status).toBe(504);
-        expect(resTimeout.body.isTimeout).toBe(true);
-        expect(resTimeout.body.error).toContain('timed out after 120 seconds');
-      } finally {
-        execSpy.mockRestore();
-      }
+      expect(res.status).toBe(202);
+      expect(res.body).toHaveProperty('jobId');
+      expect(res.body.status).toBe('queued');
     });
 
     test('DELETE /api/ssl/:domain validates domain format', async () => {

@@ -5,6 +5,15 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.14.3] - 2026-11-30
+
+### Added
+- **Added:** Asynchronous FIFO Job Queue (`enqueueSslJob`) processing one Certbot operation at a time, completely eliminating `504 Gateway Time-out` and Certbot lockfile collisions on long-running certificate operations.
+- **Added:** Non-blocking SSL API returning HTTP `202 Accepted` on certificate provisioning, renewal, and revocation, accompanied by live job tracking endpoints (`GET /api/ssl/jobs`, `GET /api/ssl/jobs/:jobId`).
+- **Added:** Self-healing renewal engine detecting legacy `webroot` authenticators (`inspectRenewalConfig`) or 403 challenge errors, automatically migrating them to `--nginx` (`selfHealMigrateToNginx`) with zero manual downtime.
+- **Added:** Nginx ACME challenge protection (`location ^~ /.well-known/acme-challenge/ { allow all; }`) ensuring challenge files bypass regex dotfile restrictions and IP filter blocks.
+- **UI/UX:** Live Active SSL Jobs banner showing queued and running background jobs with real-time polling every 2s, plus a subtle `Legacy Webroot` warning badge for certs awaiting auto-migration.
+
 ## [v1.14.2] - 2026-11-30
 
 ### Fixed

@@ -2,18 +2,25 @@ const fs = require('node:fs');
 const path = require('node:path');
 const childProcess = require('node:child_process');
 const util = require('node:util');
+const crypto = require('node:crypto');
 
 const execFileAsync = (...args) => util.promisify(childProcess.execFile)(...args);
 const vhostEngine = require('./vhostEngine');
+const auditLogger = require('./auditLogger');
 
 const LETSENCRYPT_LIVE_DIR = process.env.LETSENCRYPT_LIVE_DIR || '/etc/letsencrypt/live';
+const LETSENCRYPT_RENEWAL_DIR = process.env.LETSENCRYPT_RENEWAL_DIR || '/etc/letsencrypt/renewal';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const CERTBOT_TIMEOUT_MS = 180000; // 180s hard timeout to prevent hung lockfiles
 
-// Module-level in-memory lock for Certbot operations
+// Module-level in-memory lock & FIFO job queue
 let certbotBusy = false;
+const sslJobs = new Map();
+const sslJobQueue = [];
+let isWorkerProcessing = false;
 
 function isCertbotBusy() {
-  return certbotBusy;
+  return certbotBusy || isWorkerProcessing || sslJobQueue.length > 0;
 }
 
 /**
@@ -173,25 +180,51 @@ function parseCertificatesOutput(stdout) {
 }
 
 /**
- * 2. Get structured certificate metadata from Certbot (with native X509 fallback)
+ * Inspect /etc/letsencrypt/renewal/${domain}.conf to detect legacy webroot authenticator
+ */
+async function inspectRenewalConfig(domain) {
+  const cleanDomain = String(domain || '').trim().toLowerCase();
+  const confPath = path.join(LETSENCRYPT_RENEWAL_DIR, `${cleanDomain}.conf`);
+  try {
+    if (!fs.existsSync(confPath)) {
+      return { exists: false, authenticator: 'unknown', isWebroot: false, confPath, raw: '' };
+    }
+    const content = await fs.promises.readFile(confPath, 'utf8');
+    const authMatch = content.match(/authenticator\s*=\s*([a-zA-Z0-9_-]+)/i);
+    const authenticator = authMatch ? authMatch[1].trim().toLowerCase() : 'unknown';
+    const isWebroot = authenticator === 'webroot';
+    return {
+      exists: true,
+      authenticator,
+      isWebroot,
+      confPath,
+      raw: content
+    };
+  } catch (err) {
+    return { exists: false, authenticator: 'unknown', isWebroot: false, confPath, error: err.message };
+  }
+}
+
+/**
+ * 2. Get structured certificate metadata from Certbot (with native X509 fallback and renewal inspection)
  */
 async function getCertificates() {
+  let certList = [];
   try {
     const { stdout } = await execFileAsync('certbot', ['certificates'], { timeout: 30000 });
     const parsed = parseCertificatesOutput(stdout);
     if (parsed.length > 0) {
-      return parsed;
+      certList = parsed;
     }
   } catch (err) {
     // If certbot fails or is uninstalled, fall back to native directory inspection
   }
 
   // Native fallback if certbot command fails or outputs nothing
-  if (fs.existsSync(LETSENCRYPT_LIVE_DIR)) {
+  if (certList.length === 0 && fs.existsSync(LETSENCRYPT_LIVE_DIR)) {
     try {
       const fallbackMap = vhostEngine.checkCertificates();
       const uniqueNames = new Set(Object.values(fallbackMap).map(c => c.certName));
-      const fallbackList = [];
 
       for (const certName of uniqueNames) {
         const item = fallbackMap[certName];
@@ -202,7 +235,7 @@ async function getCertificates() {
         } else if (item.daysRemaining < 30) {
           status = 'expiring_soon';
         }
-        fallbackList.push({
+        certList.push({
           name: item.certName,
           domains: item.domains || [item.certName],
           expiryDate: item.validTo ? new Date(item.validTo).toISOString() : null,
@@ -212,11 +245,22 @@ async function getCertificates() {
           status
         });
       }
-      return fallbackList;
     } catch (_) {}
   }
 
-  return [];
+  // Enrich with live renewal configuration metadata (detect legacy webroot)
+  for (const cert of certList) {
+    try {
+      const renewalInfo = await inspectRenewalConfig(cert.name);
+      cert.authenticator = renewalInfo.authenticator;
+      cert.isLegacyWebroot = renewalInfo.isWebroot;
+    } catch (_) {
+      cert.authenticator = 'unknown';
+      cert.isLegacyWebroot = false;
+    }
+  }
+
+  return certList;
 }
 
 /**
@@ -268,7 +312,7 @@ async function provisionCert(domain, email, options = {}) {
       '-d', cleanDomain
     ];
 
-    const { stdout } = await execFileAsync('certbot', certbotArgs, { timeout: 120000 });
+    const { stdout } = await execFileAsync('certbot', certbotArgs, { timeout: CERTBOT_TIMEOUT_MS });
 
     // Enable SSL in Nginx vHost and reload
     try {
@@ -350,6 +394,38 @@ function parseRenewalOutcome(stdout, stderr, domain = null) {
 }
 
 /**
+ * Self-healing migration from legacy webroot to Nginx authenticator
+ */
+async function selfHealMigrateToNginx(cleanDomain, reason = '') {
+  // Execute certonly --nginx with force-renewal to permanently rewrite the renewal configuration to Nginx
+  const certbotArgs = [
+    'certonly',
+    '--nginx',
+    '-d', cleanDomain,
+    '--non-interactive',
+    '--force-renewal'
+  ];
+
+  const { stdout, stderr } = await execFileAsync('certbot', certbotArgs, { timeout: CERTBOT_TIMEOUT_MS });
+
+  try {
+    await vhostEngine.enableSsl(cleanDomain);
+  } catch (_) {}
+  await vhostEngine.reloadNginx();
+
+  const combinedOutput = `${stdout || ''}\n${stderr || ''}`.trim();
+  return {
+    success: true,
+    domain: cleanDomain,
+    renewed: true,
+    skipped: false,
+    selfHealed: true,
+    message: `Certificate for ${cleanDomain} renewed and auto-migrated from legacy webroot to Nginx authenticator.${reason ? ' (' + reason + ')' : ''}`,
+    output: combinedOutput
+  };
+}
+
+/**
  * 4. Renew all certificates or a specific domain
  */
 async function renewAll(options = {}) {
@@ -372,7 +448,7 @@ async function renewAll(options = {}) {
       certbotArgs.push('--force-renewal');
     }
 
-    const { stdout, stderr } = await execFileAsync('certbot', certbotArgs, { timeout: 120000 });
+    const { stdout, stderr } = await execFileAsync('certbot', certbotArgs, { timeout: CERTBOT_TIMEOUT_MS });
     const outcome = parseRenewalOutcome(stdout, stderr);
 
     if (outcome.renewed) {
@@ -383,6 +459,7 @@ async function renewAll(options = {}) {
       success: true,
       renewed: outcome.renewed,
       skipped: outcome.skipped,
+      selfHealed: false,
       message: outcome.message,
       output: outcome.output
     };
@@ -419,12 +496,18 @@ async function renewCert(domain, options = {}) {
   certbotBusy = true;
 
   try {
+    // 1. Self-healing pre-check: if renewal config uses webroot, migrate to Nginx directly
+    const renewalConfig = await inspectRenewalConfig(cleanDomain);
+    if (renewalConfig.isWebroot) {
+      return await selfHealMigrateToNginx(cleanDomain, 'Auto-migrated from legacy webroot to Nginx authenticator');
+    }
+
     const certbotArgs = ['renew', '--cert-name', cleanDomain, '--non-interactive'];
     if (options.force) {
       certbotArgs.push('--force-renewal');
     }
 
-    const { stdout, stderr } = await execFileAsync('certbot', certbotArgs, { timeout: 120000 });
+    const { stdout, stderr } = await execFileAsync('certbot', certbotArgs, { timeout: CERTBOT_TIMEOUT_MS });
     const outcome = parseRenewalOutcome(stdout, stderr, cleanDomain);
 
     if (outcome.renewed) {
@@ -436,13 +519,31 @@ async function renewCert(domain, options = {}) {
       domain: cleanDomain,
       renewed: outcome.renewed,
       skipped: outcome.skipped,
+      selfHealed: false,
       message: outcome.message,
       output: outcome.output
     };
   } catch (err) {
     if (err.isBusy || err.status === 409) throw err;
-    const details = err.stderr || err.stdout || err.message;
-    const finalErr = new Error(`Certbot renewal failed for ${cleanDomain}:\n${details}`);
+
+    // 2. Self-healing reactive fallback: if error output indicates webroot/403/unauthorized error, auto-migrate to Nginx
+    const details = `${err.stderr || ''}\n${err.stdout || ''}\n${err.message || ''}`.toLowerCase();
+    const isWebrootFailure =
+      details.includes('unauthorized') ||
+      details.includes('403') ||
+      details.includes('authenticator: webroot') ||
+      details.includes('webroot') ||
+      details.includes('invalid response from');
+
+    if (isWebrootFailure) {
+      try {
+        return await selfHealMigrateToNginx(cleanDomain, 'Auto-migrated from legacy webroot to Nginx authenticator');
+      } catch (selfHealErr) {
+        throw new Error(`Certbot renewal failed and self-healing migration to Nginx also failed for ${cleanDomain}:\n${selfHealErr.message}`);
+      }
+    }
+
+    const finalErr = new Error(`Certbot renewal failed for ${cleanDomain}:\n${err.stderr || err.stdout || err.message}`);
     if (err.code) finalErr.code = err.code;
     if (err.killed) finalErr.killed = err.killed;
     if (err.signal) finalErr.signal = err.signal;
@@ -487,7 +588,7 @@ async function revokeCert(domain) {
         await execFileAsync(
           'certbot',
           ['revoke', '--cert-path', certPath, '--delete-after-revoke', '--non-interactive'],
-          { timeout: 120000 }
+          { timeout: CERTBOT_TIMEOUT_MS }
         );
       } catch (err) {
         revokeError = err.stderr || err.stdout || err.message;
@@ -515,6 +616,192 @@ async function revokeCert(domain) {
   }
 }
 
+// -----------------------------------------------------------------------------
+// 6. Asynchronous FIFO Job Queue Engine
+// -----------------------------------------------------------------------------
+
+function safeAuditLog(event) {
+  try {
+    auditLogger.logEvent(event);
+  } catch (_) {}
+}
+
+function pruneOldJobs() {
+  const oneHourAgo = Date.now() - 60 * 60 * 1000;
+  for (const [id, job] of sslJobs.entries()) {
+    if ((job.status === 'completed' || job.status === 'skipped' || job.status === 'failed') &&
+        new Date(job.finishedAt || job.createdAt).getTime() < oneHourAgo) {
+      sslJobs.delete(id);
+    }
+  }
+}
+
+function enqueueSslJob(type, payload = {}, actor = {}) {
+  pruneOldJobs();
+
+  const id = `ssl_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const domain = payload.domain || (type === 'renew_all' ? 'all' : 'unknown');
+
+  const job = {
+    id,
+    type,
+    domain,
+    payload,
+    actor: {
+      user: actor.user || 'root',
+      ip: actor.ip || '127.0.0.1',
+      userAgent: actor.userAgent || 'NexusControl-Client'
+    },
+    status: 'queued',
+    message: `SSL ${type} job queued for ${domain}.`,
+    output: '',
+    selfHealed: false,
+    error: null,
+    createdAt: new Date().toISOString(),
+    startedAt: null,
+    finishedAt: null
+  };
+
+  sslJobs.set(id, job);
+  sslJobQueue.push(id);
+
+  // Trigger worker asynchronously
+  setImmediate(processNextJob);
+
+  return job;
+}
+
+async function processNextJob() {
+  if (isWorkerProcessing) return;
+  if (sslJobQueue.length === 0) return;
+
+  isWorkerProcessing = true;
+  const jobId = sslJobQueue.shift();
+  const job = sslJobs.get(jobId);
+
+  if (!job) {
+    isWorkerProcessing = false;
+    processNextJob();
+    return;
+  }
+
+  job.status = 'running';
+  job.startedAt = new Date().toISOString();
+  job.message = `Processing SSL ${job.type} for ${job.domain}...`;
+
+  try {
+    let result;
+    if (job.type === 'provision') {
+      result = await provisionCert(job.payload.domain, job.payload.email, { force: !!job.payload.force });
+      job.status = 'completed';
+      job.message = result.message || `SSL certificate provisioned for ${job.domain}`;
+      job.output = (result.output || '').slice(-2000);
+
+      safeAuditLog({
+        action: 'SSL_PROVISION',
+        user: job.actor.user,
+        ip: job.actor.ip,
+        userAgent: job.actor.userAgent,
+        targetResource: `ssl:${job.domain}`,
+        payload: { domain: job.domain, email: job.payload.email, success: true }
+      });
+    } else if (job.type === 'renew') {
+      result = await renewCert(job.payload.domain, { force: !!job.payload.force });
+      job.status = result.skipped ? 'skipped' : 'completed';
+      job.selfHealed = Boolean(result.selfHealed);
+      job.message = result.message || `SSL certificate renewal evaluated for ${job.domain}`;
+      job.output = (result.output || '').slice(-2000);
+
+      safeAuditLog({
+        action: 'SSL_RENEW',
+        user: job.actor.user,
+        ip: job.actor.ip,
+        userAgent: job.actor.userAgent,
+        targetResource: `ssl:${job.domain}`,
+        payload: {
+          domain: job.domain,
+          force: !!job.payload.force,
+          renewed: result.renewed,
+          skipped: result.skipped,
+          selfHealed: !!result.selfHealed,
+          success: true
+        }
+      });
+    } else if (job.type === 'renew_all') {
+      result = await renewAll({ force: !!job.payload.force });
+      job.status = result.skipped ? 'skipped' : 'completed';
+      job.message = result.message || 'Batch SSL certificate renewal completed';
+      job.output = (result.output || '').slice(-2000);
+
+      safeAuditLog({
+        action: 'SSL_RENEW',
+        user: job.actor.user,
+        ip: job.actor.ip,
+        userAgent: job.actor.userAgent,
+        targetResource: 'ssl:all',
+        payload: {
+          domain: 'all',
+          force: !!job.payload.force,
+          renewed: result.renewed,
+          skipped: result.skipped,
+          success: true
+        }
+      });
+    } else if (job.type === 'revoke') {
+      result = await revokeCert(job.payload.domain);
+      job.status = 'completed';
+      job.message = result.message || `SSL certificate for ${job.domain} revoked`;
+      job.output = (result.revocationWarning || '').slice(-2000);
+
+      safeAuditLog({
+        action: 'SSL_REVOKE',
+        user: job.actor.user,
+        ip: job.actor.ip,
+        userAgent: job.actor.userAgent,
+        targetResource: `ssl:${job.domain}`,
+        payload: { domain: job.domain, success: true }
+      });
+    } else {
+      throw new Error(`Unknown job type: "${job.type}"`);
+    }
+  } catch (err) {
+    job.status = 'failed';
+    job.error = err.message;
+    job.message = `SSL ${job.type} failed for ${job.domain}: ${err.message}`;
+    job.output = (err.stderr || err.stdout || err.message || '').slice(-2000);
+
+    const actionMap = {
+      provision: 'SSL_PROVISION',
+      renew: 'SSL_RENEW',
+      renew_all: 'SSL_RENEW',
+      revoke: 'SSL_REVOKE'
+    };
+    safeAuditLog({
+      action: actionMap[job.type] || 'SSL_OPERATION',
+      user: job.actor.user,
+      ip: job.actor.ip,
+      userAgent: job.actor.userAgent,
+      targetResource: `ssl:${job.domain}`,
+      payload: { domain: job.domain, success: false, error: err.message }
+    });
+  } finally {
+    job.finishedAt = new Date().toISOString();
+    isWorkerProcessing = false;
+    setImmediate(processNextJob);
+  }
+}
+
+function getJob(jobId) {
+  return sslJobs.get(jobId) || null;
+}
+
+function listJobs() {
+  pruneOldJobs();
+  return Array.from(sslJobs.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+}
+
 module.exports = {
   isValidEmail,
   checkCertbotStatus,
@@ -522,9 +809,15 @@ module.exports = {
   parseCertificatesOutput,
   parseRenewalOutcome,
   getCertificates,
+  inspectRenewalConfig,
+  selfHealMigrateToNginx,
   provisionCert,
   renewAll,
   renewCert,
   revokeCert,
-  LETSENCRYPT_LIVE_DIR
+  enqueueSslJob,
+  getJob,
+  listJobs,
+  LETSENCRYPT_LIVE_DIR,
+  LETSENCRYPT_RENEWAL_DIR
 };

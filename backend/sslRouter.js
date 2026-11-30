@@ -85,6 +85,8 @@ router.get('/certificates', async (req, res) => {
           daysRemaining: matchedCert.daysRemaining,
           certPath: matchedCert.certPath,
           keyPath: matchedCert.keyPath,
+          authenticator: matchedCert.authenticator || 'nginx',
+          isLegacyWebroot: Boolean(matchedCert.isLegacyWebroot),
           vhost: {
             type: vhost.type,
             enabled: vhost.enabled,
@@ -102,6 +104,8 @@ router.get('/certificates', async (req, res) => {
           daysRemaining: 0,
           certPath: null,
           keyPath: null,
+          authenticator: 'none',
+          isLegacyWebroot: false,
           vhost: {
             type: vhost.type,
             enabled: vhost.enabled,
@@ -124,6 +128,8 @@ router.get('/certificates', async (req, res) => {
           daysRemaining: cert.daysRemaining,
           certPath: cert.certPath,
           keyPath: cert.keyPath,
+          authenticator: cert.authenticator || 'nginx',
+          isLegacyWebroot: Boolean(cert.isLegacyWebroot),
           vhost: null
         });
       }
@@ -146,7 +152,30 @@ router.get('/certificates', async (req, res) => {
   }
 });
 
-// 3. POST /provision: Provision Let's Encrypt certificate for domain
+// 3. GET /jobs: List recent/active SSL asynchronous jobs
+router.get('/jobs', (req, res) => {
+  try {
+    const jobs = sslEngine.listJobs();
+    res.json({ jobs });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 4. GET /jobs/:jobId: Get live status and logs of a specific SSL job
+router.get('/jobs/:jobId', (req, res) => {
+  try {
+    const job = sslEngine.getJob(req.params.jobId);
+    if (!job) {
+      return res.status(404).json({ error: `SSL Job ${req.params.jobId} not found.` });
+    }
+    res.json(job);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 5. POST /provision: Enqueue Let's Encrypt certificate provisioning job (Async 202 Accepted)
 router.post('/provision', async (req, res) => {
   try {
     const { domain, email, force } = req.body || {};
@@ -161,66 +190,59 @@ router.post('/provision', async (req, res) => {
       return res.status(400).json({ error: 'A valid administrator email is required.' });
     }
 
-    const result = await sslEngine.provisionCert(domain, email, { force: !!force });
-
-    // Tamper-Evident SHA-256 Audit Logging
-    auditLogger.logEvent({
-      action: 'SSL_PROVISION',
-      user: req.user?.username || 'root',
-      ip: req.clientIp || '127.0.0.1',
-      userAgent: req.headers['user-agent'] || 'NexusControl-Client',
-      targetResource: `ssl:${domain}`,
-      payload: {
-        domain,
-        email,
-        success: true
+    const job = sslEngine.enqueueSslJob(
+      'provision',
+      { domain, email, force: !!force },
+      {
+        user: req.user?.username || 'root',
+        ip: req.clientIp || '127.0.0.1',
+        userAgent: req.headers['user-agent'] || 'NexusControl-Client'
       }
-    });
+    );
 
-    res.json(result);
+    res.status(202).json({
+      jobId: job.id,
+      status: job.status,
+      domain: job.domain,
+      message: `SSL certificate provisioning job queued for ${job.domain}.`
+    });
   } catch (err) {
     handleSslError(err, res);
   }
 });
 
-// 4. POST /renew: Trigger manual renewal (all or specific domain, with optional force)
+// 6. POST /renew: Enqueue manual renewal job (Async 202 Accepted)
 router.post('/renew', async (req, res) => {
   try {
     const { domain, force } = req.body || {};
 
-    let result;
-    if (domain) {
-      if (!vhostEngine.isValidDomain(domain)) {
-        return res.status(400).json({ error: `Invalid domain format: "${domain}"` });
-      }
-      result = await sslEngine.renewCert(domain, { force: !!force });
-    } else {
-      result = await sslEngine.renewAll({ force: !!force });
+    if (domain && !vhostEngine.isValidDomain(domain)) {
+      return res.status(400).json({ error: `Invalid domain format: "${domain}"` });
     }
 
-    // Tamper-Evident SHA-256 Audit Logging
-    auditLogger.logEvent({
-      action: 'SSL_RENEW',
-      user: req.user?.username || 'root',
-      ip: req.clientIp || '127.0.0.1',
-      userAgent: req.headers['user-agent'] || 'NexusControl-Client',
-      targetResource: domain ? `ssl:${domain}` : 'ssl:all',
-      payload: {
-        domain: domain || 'all',
-        force: !!force,
-        renewed: result.renewed,
-        skipped: result.skipped,
-        success: true
+    const type = domain ? 'renew' : 'renew_all';
+    const job = sslEngine.enqueueSslJob(
+      type,
+      { domain: domain || null, force: !!force },
+      {
+        user: req.user?.username || 'root',
+        ip: req.clientIp || '127.0.0.1',
+        userAgent: req.headers['user-agent'] || 'NexusControl-Client'
       }
-    });
+    );
 
-    res.json(result);
+    res.status(202).json({
+      jobId: job.id,
+      status: job.status,
+      domain: job.domain,
+      message: domain ? `SSL renewal job queued for ${domain}.` : 'Batch SSL renewal job queued.'
+    });
   } catch (err) {
     handleSslError(err, res);
   }
 });
 
-// 5. DELETE /:domain: Revoke certificate and downgrade vHost to HTTP
+// 7. DELETE /:domain: Enqueue certificate revocation job (Async 202 Accepted)
 router.delete('/:domain', async (req, res) => {
   try {
     const { domain } = req.params;
@@ -229,22 +251,22 @@ router.delete('/:domain', async (req, res) => {
       return res.status(400).json({ error: `Invalid domain format: "${domain}"` });
     }
 
-    const result = await sslEngine.revokeCert(domain);
-
-    // Tamper-Evident SHA-256 Audit Logging
-    auditLogger.logEvent({
-      action: 'SSL_REVOKE',
-      user: req.user?.username || 'root',
-      ip: req.clientIp || '127.0.0.1',
-      userAgent: req.headers['user-agent'] || 'NexusControl-Client',
-      targetResource: `ssl:${domain}`,
-      payload: {
-        domain,
-        success: true
+    const job = sslEngine.enqueueSslJob(
+      'revoke',
+      { domain },
+      {
+        user: req.user?.username || 'root',
+        ip: req.clientIp || '127.0.0.1',
+        userAgent: req.headers['user-agent'] || 'NexusControl-Client'
       }
-    });
+    );
 
-    res.json(result);
+    res.status(202).json({
+      jobId: job.id,
+      status: job.status,
+      domain: job.domain,
+      message: `SSL revocation job queued for ${domain}.`
+    });
   } catch (err) {
     handleSslError(err, res);
   }

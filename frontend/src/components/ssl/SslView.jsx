@@ -23,6 +23,7 @@ import {
   Loader2,
   Terminal,
   Sparkles,
+  Zap,
   X
 } from 'lucide-react';
 
@@ -39,6 +40,8 @@ export default function SslView({ token, onShowToast }) {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all'); // all | secured | expiring | unsecured
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [lastSynced, setLastSynced] = useState(null);
 
   // Modal States
   const [issueModalOpen, setIssueModalOpen] = useState(false);
@@ -51,19 +54,27 @@ export default function SslView({ token, onShowToast }) {
   const [revokeTargetDomain, setRevokeTargetDomain] = useState('');
   const [isRevoking, setIsRevoking] = useState(false);
 
+  const [forceRenewModalOpen, setForceRenewModalOpen] = useState(false);
+  const [forceRenewTargetDomain, setForceRenewTargetDomain] = useState('');
+
   const [isRenewingAll, setIsRenewingAll] = useState(false);
   const [renewingDomain, setRenewingDomain] = useState(null);
   const [copiedKey, setCopiedKey] = useState(null);
 
   // Fetch status & certificates
   const fetchData = useCallback(async (isRefresh = false) => {
-    if (!isRefresh) setLoading(true);
+    if (isRefresh) {
+      setIsRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+    const timestamp = Date.now();
     try {
       const [statusRes, certsRes] = await Promise.all([
-        fetch('/api/ssl/status', {
+        fetch(`/api/ssl/status?t=${timestamp}`, {
           headers: { Authorization: `Bearer ${token}` }
         }),
-        fetch('/api/ssl/certificates', {
+        fetch(`/api/ssl/certificates?t=${timestamp}`, {
           headers: { Authorization: `Bearer ${token}` }
         })
       ]);
@@ -83,10 +94,15 @@ export default function SslView({ token, onShowToast }) {
         expiringCount: 0,
         unsecuredCount: 0
       });
+      setLastSynced(new Date());
+      if (isRefresh) {
+        onShowToast?.('SSL certificates and status refreshed.', 'info');
+      }
     } catch (err) {
       onShowToast?.(err.message, 'error');
     } finally {
       setLoading(false);
+      setIsRefreshing(false);
     }
   }, [token, onShowToast]);
 
@@ -148,7 +164,12 @@ export default function SslView({ token, onShowToast }) {
   };
 
   // 2. Renew Handlers
-  const handleRenewSingle = async (domain) => {
+  const handleOpenForceRenewModal = (domain) => {
+    setForceRenewTargetDomain(domain);
+    setForceRenewModalOpen(true);
+  };
+
+  const handleRenewSingle = async (domain, force = false) => {
     setRenewingDomain(domain);
     try {
       const res = await fetch('/api/ssl/renew', {
@@ -157,7 +178,7 @@ export default function SslView({ token, onShowToast }) {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({ domain })
+        body: JSON.stringify({ domain, force })
       });
 
       const data = await res.json();
@@ -165,8 +186,20 @@ export default function SslView({ token, onShowToast }) {
         throw new Error(data.error || `Renewal failed for ${domain}.`);
       }
 
-      onShowToast?.(`Certificate for ${domain} renewed successfully.`, 'success');
-      fetchData(true);
+      if (data.skipped) {
+        onShowToast?.(
+          `Certificate not yet due for renewal (>30 days left). Use Force Renew to override.`,
+          'warning'
+        );
+        // Prompt with Force Renew modal for immediate admin override
+        setForceRenewTargetDomain(domain);
+        setForceRenewModalOpen(true);
+      } else if (data.renewed) {
+        onShowToast?.(`Certificate for ${domain} renewed successfully!`, 'success');
+        fetchData(true);
+      } else {
+        onShowToast?.(data.message || `Renewal evaluated for ${domain}.`, 'info');
+      }
     } catch (err) {
       onShowToast?.(err.message, 'error');
     } finally {
@@ -174,7 +207,7 @@ export default function SslView({ token, onShowToast }) {
     }
   };
 
-  const handleRenewAll = async () => {
+  const handleRenewAll = async (force = false) => {
     setIsRenewingAll(true);
     try {
       const res = await fetch('/api/ssl/renew', {
@@ -183,7 +216,7 @@ export default function SslView({ token, onShowToast }) {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({})
+        body: JSON.stringify({ force })
       });
 
       const data = await res.json();
@@ -191,8 +224,17 @@ export default function SslView({ token, onShowToast }) {
         throw new Error(data.error || 'Batch renewal failed.');
       }
 
-      onShowToast?.('All eligible certificates renewed successfully.', 'success');
-      fetchData(true);
+      if (data.skipped) {
+        onShowToast?.(
+          'No certificates were due for renewal (>30 days remaining).',
+          'warning'
+        );
+      } else if (data.renewed) {
+        onShowToast?.('All eligible certificates renewed successfully!', 'success');
+        fetchData(true);
+      } else {
+        onShowToast?.(data.message || 'Renewal evaluated.', 'info');
+      }
     } catch (err) {
       onShowToast?.(err.message, 'error');
     } finally {
@@ -265,21 +307,30 @@ export default function SslView({ token, onShowToast }) {
               SSL & Let's Encrypt Engine
             </h1>
             <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-              v1.14.0
+              v1.14.1
             </span>
           </div>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-            Automated 1-click certificate issuance, renewal daemon inspection, and Nginx SSL orchestration
-          </p>
+          <div className="flex items-center gap-2 mt-1">
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              Automated 1-click certificate issuance, renewal daemon inspection, and Nginx SSL orchestration
+            </p>
+            {lastSynced && (
+              <span className="text-[11px] text-zinc-400 font-mono hidden md:inline">
+                • Last synced: {lastSynced.toLocaleTimeString()}
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-2.5">
           <button
             onClick={() => fetchData(true)}
-            className="px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#18181b] hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5 transition-colors cursor-pointer"
+            disabled={isRefreshing}
+            className="px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#18181b] hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+            title="Refresh SSL certificates and Certbot state"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Refresh</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-emerald-500' : ''}`} />
+            <span>{isRefreshing ? 'Syncing...' : 'Refresh'}</span>
           </button>
 
           {certbotStatus?.isInstalled && (
@@ -671,9 +722,9 @@ export default function SslView({ token, onShowToast }) {
                           ) : (
                             <>
                               <button
-                                onClick={() => handleRenewSingle(item.domain)}
+                                onClick={() => handleRenewSingle(item.domain, false)}
                                 disabled={isRenewingThis}
-                                title="Force renew certificate"
+                                title="Evaluate and renew certificate (if <30 days remaining)"
                                 className="px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 text-xs font-medium flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
                               >
                                 {isRenewingThis ? (
@@ -682,6 +733,16 @@ export default function SslView({ token, onShowToast }) {
                                   <RefreshCw className="w-3 h-3 text-zinc-400 hover:text-emerald-500" />
                                 )}
                                 <span className="hidden sm:inline">Renew</span>
+                              </button>
+
+                              <button
+                                onClick={() => handleOpenForceRenewModal(item.domain)}
+                                disabled={isRenewingThis}
+                                title="Force renewal immediately (override 30-day limit)"
+                                className="px-2 py-1.5 rounded-lg border border-amber-200 dark:border-amber-900/40 bg-amber-50/30 dark:bg-amber-950/20 hover:bg-amber-100/60 dark:hover:bg-amber-900/40 text-amber-600 dark:text-amber-400 text-xs font-medium flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
+                              >
+                                <Zap className="w-3 h-3 text-amber-500" />
+                                <span className="hidden sm:inline">Force</span>
                               </button>
 
                               <button
@@ -887,6 +948,90 @@ export default function SslView({ token, onShowToast }) {
                     <>
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>Revoke & Revert to HTTP</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ------------------------------------------------------------- */}
+      {/* 3. Modal: Force Renew Confirmation                           */}
+      {/* ------------------------------------------------------------- */}
+      {forceRenewModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-[#151518] border border-zinc-200 dark:border-zinc-800 rounded-3xl max-w-md w-full shadow-2xl overflow-hidden flex flex-col">
+            <div className="px-6 py-5 border-b border-zinc-100 dark:border-zinc-800/80 flex items-center justify-between bg-amber-50/40 dark:bg-amber-950/20">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-amber-500/10 text-amber-500 border border-amber-500/20">
+                  <Zap className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                    Force Certificate Renewal
+                  </h3>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Override standard 30-day renewal threshold
+                  </p>
+                </div>
+              </div>
+              {renewingDomain !== forceRenewTargetDomain && (
+                <button
+                  onClick={() => setForceRenewModalOpen(false)}
+                  className="p-1.5 rounded-xl text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <div className="p-6 space-y-4">
+              <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                You are requesting an immediate certificate renewal for{' '}
+                <strong className="font-mono text-zinc-900 dark:text-zinc-100">{forceRenewTargetDomain}</strong>{' '}
+                by passing the <code className="px-1 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 font-mono text-[11px]">--force-renewal</code> flag to Certbot.
+              </p>
+
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40 text-xs text-amber-700 dark:text-amber-400 space-y-1">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>Let's Encrypt Rate Limits</span>
+                </div>
+                <p className="text-[11px] leading-relaxed">
+                  Let's Encrypt enforces a strict limit of <strong>5 duplicate certificates per week</strong> (per registered domain). Only force renewal if you are renewing keys or recovering a broken certificate.
+                </p>
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setForceRenewModalOpen(false)}
+                  disabled={renewingDomain === forceRenewTargetDomain}
+                  className="px-4 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700/80 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-300 transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const dom = forceRenewTargetDomain;
+                    setForceRenewModalOpen(false);
+                    await handleRenewSingle(dom, true);
+                  }}
+                  disabled={renewingDomain === forceRenewTargetDomain}
+                  className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-95 text-xs font-semibold text-white flex items-center gap-2 shadow-xs transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  {renewingDomain === forceRenewTargetDomain ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Forcing Renewal...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Zap className="w-3.5 h-3.5" />
+                      <span>Force Renew Now</span>
                     </>
                   )}
                 </button>

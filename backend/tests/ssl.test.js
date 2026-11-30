@@ -98,6 +98,69 @@ Found the following certs:
       expect(sslEngine.parseCertificatesOutput('No certificates found.')).toEqual([]);
     });
 
+    test('parseRenewalOutcome correctly identifies skipped renewals', () => {
+      const mockSkippedOutput = `
+Processing /etc/letsencrypt/renewal/dev.xus.me.conf
+Certificate not yet due for renewal
+The following certificates are not due for renewal yet:
+  /etc/letsencrypt/live/dev.xus.me/fullchain.pem expires on 2027-02-18 (skipped)
+No renewals were attempted.
+`;
+      const outcome = sslEngine.parseRenewalOutcome(mockSkippedOutput, '', 'dev.xus.me');
+      expect(outcome.renewed).toBe(false);
+      expect(outcome.skipped).toBe(true);
+      expect(outcome.message).toContain('not yet due for renewal');
+    });
+
+    test('parseRenewalOutcome correctly identifies successful renewals', () => {
+      const mockSuccessOutput = `
+Processing /etc/letsencrypt/renewal/dev.xus.me.conf
+Renewing an existing certificate for dev.xus.me
+Congratulations, all renewals succeeded. The following certs have been renewed:
+  /etc/letsencrypt/live/dev.xus.me/fullchain.pem (success)
+`;
+      const outcome = sslEngine.parseRenewalOutcome(mockSuccessOutput, '', 'dev.xus.me');
+      expect(outcome.renewed).toBe(true);
+      expect(outcome.skipped).toBe(false);
+      expect(outcome.message).toContain('successfully renewed');
+    });
+
+    test('renewCert passes --force-renewal argument and triggers reload on renewed: true', async () => {
+      const childProcess = require('node:child_process');
+      const execSpy = jest.spyOn(childProcess, 'execFile');
+
+      execSpy.mockImplementation((cmd, args, opts, cb) => {
+        const callback = typeof opts === 'function' ? opts : cb;
+        if (args && args.includes('--force-renewal')) {
+          callback(null, { stdout: 'Congratulations, all renewals succeeded.\n(success)', stderr: '' });
+        } else {
+          callback(null, { stdout: 'Certificate not yet due for renewal\nNo renewals were attempted.', stderr: '' });
+        }
+      });
+
+      const origReload = vhostEngine.reloadNginx;
+      vhostEngine.reloadNginx = jest.fn().mockResolvedValue({ ok: true });
+
+      try {
+        // Force renewal -> renewed: true, reloadNginx called
+        const forcedResult = await sslEngine.renewCert('example.com', { force: true });
+        expect(forcedResult.renewed).toBe(true);
+        expect(forcedResult.skipped).toBe(false);
+        expect(vhostEngine.reloadNginx).toHaveBeenCalled();
+
+        vhostEngine.reloadNginx.mockClear();
+
+        // Skipped renewal -> renewed: false, skipped: true, reloadNginx NOT called
+        const skippedResult = await sslEngine.renewCert('example.com', { force: false });
+        expect(skippedResult.renewed).toBe(false);
+        expect(skippedResult.skipped).toBe(true);
+        expect(vhostEngine.reloadNginx).not.toHaveBeenCalled();
+      } finally {
+        execSpy.mockRestore();
+        vhostEngine.reloadNginx = origReload;
+      }
+    });
+
     test('checkCertbotStatus returns structured environment status', async () => {
       const status = await sslEngine.checkCertbotStatus();
       expect(status).toHaveProperty('isInstalled');
@@ -188,6 +251,21 @@ Found the following certs:
 
       expect(resBad.status).toBe(400);
       expect(resBad.body.error).toContain('Invalid domain format');
+    });
+
+    test('POST /api/ssl/renew returns structured outcome { renewed, skipped, message }', async () => {
+      const res = await request(app)
+        .post('/api/ssl/renew')
+        .set(superadminHeaders)
+        .send({ domain: 'dev.xus.me' });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('renewed');
+      expect(res.body).toHaveProperty('skipped');
+      expect(res.body).toHaveProperty('message');
+      // For dev.xus.me which is not yet due for renewal, skipped should be true
+      expect(res.body.skipped).toBe(true);
+      expect(res.body.renewed).toBe(false);
     });
 
     test('DELETE /api/ssl/:domain validates domain format', async () => {

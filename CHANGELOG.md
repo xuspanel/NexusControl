@@ -5,6 +5,14 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.14.1] - 2026-11-30
+
+### Fixed
+- **Fixed:** SSL certificate manual renewal now accurately parses Certbot output for skipped renewals (`not yet due for renewal`) and returns structured `{ renewed, skipped, message }` responses.
+- **Fixed:** Prevented unnecessary Nginx reloads when Certbot skips renewal on certificates with >30 days remaining.
+- **Added:** Added Force Renew option (`--force-renewal`) with Let's Encrypt rate limit warnings for administrators overriding the 30-day renewal threshold.
+- **UI/UX:** Added visible spinning feedback, disabled states, cache-busting requests, and sync timestamps to the SSL dashboard Refresh button.
+
 ## [v1.14.0] - 2026-11-30
 
 ### Added

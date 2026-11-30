@@ -159,19 +159,19 @@ router.post('/provision', async (req, res) => {
   }
 });
 
-// 4. POST /renew: Trigger manual renewal (all or specific domain)
+// 4. POST /renew: Trigger manual renewal (all or specific domain, with optional force)
 router.post('/renew', async (req, res) => {
   try {
-    const { domain } = req.body || {};
+    const { domain, force } = req.body || {};
 
     let result;
     if (domain) {
       if (!vhostEngine.isValidDomain(domain)) {
         return res.status(400).json({ error: `Invalid domain format: "${domain}"` });
       }
-      result = await sslEngine.renewCert(domain);
+      result = await sslEngine.renewCert(domain, { force: !!force });
     } else {
-      result = await sslEngine.renewAll();
+      result = await sslEngine.renewAll({ force: !!force });
     }
 
     // Tamper-Evident SHA-256 Audit Logging
@@ -183,6 +183,9 @@ router.post('/renew', async (req, res) => {
       targetResource: domain ? `ssl:${domain}` : 'ssl:all',
       payload: {
         domain: domain || 'all',
+        force: !!force,
+        renewed: result.renewed,
+        skipped: result.skipped,
         success: true
       }
     });

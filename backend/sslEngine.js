@@ -1,9 +1,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
+const childProcess = require('node:child_process');
 const util = require('node:util');
 
-const execFileAsync = util.promisify(execFile);
+const execFileAsync = (...args) => util.promisify(childProcess.execFile)(...args);
 const vhostEngine = require('./vhostEngine');
 
 const LETSENCRYPT_LIVE_DIR = process.env.LETSENCRYPT_LIVE_DIR || '/etc/letsencrypt/live';
@@ -285,22 +285,75 @@ async function provisionCert(domain, email, options = {}) {
 }
 
 /**
+ * Parse renewal stdout/stderr to determine whether certificates were renewed or skipped
+ */
+function parseRenewalOutcome(stdout, stderr, domain = null) {
+  const combined = `${stdout || ''}\n${stderr || ''}`;
+  const isSkipped =
+    combined.includes('not yet due for renewal') ||
+    combined.includes('No renewals were attempted') ||
+    combined.includes('(skipped)');
+
+  const isSuccess =
+    combined.includes('Congratulations, all renewals succeeded') ||
+    combined.includes('new certificate deployed') ||
+    combined.includes('renewed:') ||
+    (!isSkipped && (combined.includes('success') || combined.includes('Your certificate has been renewed')));
+
+  const renewed = Boolean(isSuccess && !isSkipped);
+  const skipped = Boolean(isSkipped && !isSuccess);
+
+  let message = '';
+  if (renewed) {
+    message = domain
+      ? `Certificate for ${domain} was successfully renewed.`
+      : 'All eligible Let\'s Encrypt certificates were successfully renewed.';
+  } else if (skipped) {
+    message = domain
+      ? `Certificate for ${domain} is not yet due for renewal (>30 days remaining). Use Force Renew to override.`
+      : 'Certificates are not yet due for renewal (>30 days remaining). Use Force Renew to override.';
+  } else {
+    message = domain
+      ? `Renewal process completed for ${domain}.`
+      : 'Renewal process completed.';
+  }
+
+  return {
+    renewed,
+    skipped,
+    message,
+    output: combined.trim()
+  };
+}
+
+/**
  * 4. Renew all certificates or a specific domain
  */
-async function renewAll() {
+async function renewAll(options = {}) {
   const status = await checkCertbotStatus();
   if (!status.isInstalled) {
     throw new Error('Certbot is not installed on this system.');
   }
 
+  const certbotArgs = ['renew', '--non-interactive'];
+  if (options.force) {
+    certbotArgs.push('--force-renewal');
+  }
+
   try {
-    const { stdout, stderr } = await execFileAsync('certbot', ['renew', '--non-interactive'], { timeout: 180000 });
-    await vhostEngine.reloadNginx();
+    const { stdout, stderr } = await execFileAsync('certbot', certbotArgs, { timeout: 180000 });
+    const outcome = parseRenewalOutcome(stdout, stderr);
+
+    if (outcome.renewed) {
+      await vhostEngine.reloadNginx();
+    }
 
     return {
       success: true,
-      output: stdout || stderr,
-      message: 'All eligible Let\'s Encrypt certificates evaluated and renewed successfully.'
+      renewed: outcome.renewed,
+      skipped: outcome.skipped,
+      message: outcome.message,
+      output: outcome.output
     };
   } catch (err) {
     const details = err.stderr || err.stdout || err.message;
@@ -308,7 +361,7 @@ async function renewAll() {
   }
 }
 
-async function renewCert(domain) {
+async function renewCert(domain, options = {}) {
   const cleanDomain = String(domain || '').trim().toLowerCase();
   if (!vhostEngine.isValidDomain(cleanDomain)) {
     throw new Error(`Invalid domain name format: "${cleanDomain}"`);
@@ -319,19 +372,26 @@ async function renewCert(domain) {
     throw new Error('Certbot is not installed on this system.');
   }
 
+  const certbotArgs = ['renew', '--cert-name', cleanDomain, '--non-interactive'];
+  if (options.force) {
+    certbotArgs.push('--force-renewal');
+  }
+
   try {
-    const { stdout, stderr } = await execFileAsync(
-      'certbot',
-      ['renew', '--cert-name', cleanDomain, '--non-interactive'],
-      { timeout: 180000 }
-    );
-    await vhostEngine.reloadNginx();
+    const { stdout, stderr } = await execFileAsync('certbot', certbotArgs, { timeout: 180000 });
+    const outcome = parseRenewalOutcome(stdout, stderr, cleanDomain);
+
+    if (outcome.renewed) {
+      await vhostEngine.reloadNginx();
+    }
 
     return {
       success: true,
       domain: cleanDomain,
-      output: stdout || stderr,
-      message: `Certificate for ${cleanDomain} renewed successfully.`
+      renewed: outcome.renewed,
+      skipped: outcome.skipped,
+      message: outcome.message,
+      output: outcome.output
     };
   } catch (err) {
     const details = err.stderr || err.stdout || err.message;
@@ -394,6 +454,7 @@ module.exports = {
   isValidEmail,
   checkCertbotStatus,
   parseCertificatesOutput,
+  parseRenewalOutcome,
   getCertificates,
   provisionCert,
   renewAll,

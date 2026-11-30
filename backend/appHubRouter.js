@@ -31,7 +31,7 @@ router.get('/installed', async (req, res) => {
 // 3. POST /install: Trigger 1-Click App Provisioning Pipeline
 router.post('/install', auth.requireRole(['superadmin', 'operator'], 'apphub'), async (req, res) => {
   try {
-    const { appId, domain, adminEmail, adminPassword, customEnv } = req.body || {};
+    const { appId, domain, adminEmail, adminPassword, customEnv, enableSSL } = req.body || {};
 
     if (!appId || !domain) {
       return res.status(400).json({ error: 'Fields "appId" and "domain" are required.' });
@@ -42,7 +42,8 @@ router.post('/install', auth.requireRole(['superadmin', 'operator'], 'apphub'), 
       domain,
       adminEmail,
       adminPassword,
-      customEnv
+      customEnv,
+      enableSSL: !!enableSSL
     });
 
     auditLogger.logEvent({

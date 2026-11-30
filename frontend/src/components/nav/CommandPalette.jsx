@@ -23,6 +23,7 @@ import {
   Layers,
   ShieldAlert,
   Rocket,
+  Lock,
   X
 } from 'lucide-react';
 import { getNavItemsForRole } from '../../config/navigation';
@@ -161,6 +162,20 @@ export default function CommandPalette({
         roles: ['superadmin'],
         action: () => {
           onSelectTab('alerts');
+        }
+      },
+      {
+        id: 'manage_ssl',
+        module: 'ssl',
+        type: 'action',
+        category: 'Quick Actions',
+        label: "Manage SSL Certificates & Let's Encrypt",
+        description: 'Issue, renew and manage SSL/TLS certificates and auto-renewal timers',
+        icon: Lock,
+        shortcut: 'Alt + S',
+        roles: ['superadmin', 'operator'],
+        action: () => {
+          onSelectTab('ssl');
         }
       },
       {

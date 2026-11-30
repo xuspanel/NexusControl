@@ -5,7 +5,7 @@
 [![Architecture](https://img.shields.io/badge/Arch-x86__64%20%7C%20aarch64-8957e5?style=flat-square)](https://github.com/xuspanel/NexusControl)
 [![Memory Footprint](https://img.shields.io/badge/Memory%20Footprint-~35MB%20RAM-emerald?style=flat-square)](https://github.com/xuspanel/NexusControl)
 [![WireGuard](https://img.shields.io/badge/VPN-Zero%20Trust%20WireGuard-88171a?style=flat-square&logo=wireguard)](https://www.wireguard.com/)
-[![Tests](https://img.shields.io/badge/Test%20Suites-14%20Passed%20%7C%20158%20Tests-success?style=flat-square)](https://github.com/xuspanel/NexusControl)
+[![Tests](https://img.shields.io/badge/Test%20Suites-20%20Passed%20%7C%20227%20Tests-success?style=flat-square)](https://github.com/xuspanel/NexusControl)
 
 **NexusControl** is an ultra-lightweight, zero-bloat, enterprise-grade Linux VPS control plane, monitoring platform, and operations engine. Built directly on native Linux kernel primitives and modern Node.js v22 APIs, NexusControl delivers real-time host telemetry, zero-trust WireGuard mesh VPN management, fine-grained access control (FGAC), Docker socket orchestration, atomic Nginx virtual host management, cryptographic audit logging, streaming disaster recovery, and in-browser root terminals with tmux-style session persistence.
 
@@ -114,6 +114,13 @@ NexusControl features a native, host-level WireGuard mesh VPN engine (`backend/w
 - **Atomic Nginx Virtual Host Engine:** Stages and validates reverse proxies, static sites, and redirects against `nginx -t` with automatic rollback on syntax failure, preventing web server downtime.
 - **Smart Port Inspector & Auto-Allocator:** Scans local TCP sockets using native `node:net` and cross-references existing allocated ports across all managed vHosts, auto-suggesting free ports in the 8080–9999 range.
 - **Automated Let's Encrypt SSL Engine:** Pre-flight DNS validation checks domain A-records against the host's public IP before invoking Certbot for zero-failure SSL issuance.
+
+### 🔒 Automated SSL & Let's Encrypt Engine (v1.14.0)
+NexusControl features a native Certbot & ACME orchestration engine (`backend/sslEngine.js`) for end-to-end HTTPS certificate lifecycle management:
+- **1-Click Certificate Issuance & Renewal:** Issues X.509 Let's Encrypt certificates using `--nginx` authenticator with automatic HTTP/2 staging, modern TLSv1.2/TLSv1.3 cipher suites, and atomic 301 HTTPS redirection.
+- **Certificate Lifecycle Dashboard:** Real-time visibility into all domain certificates with status indicators (`Secured`, `Expiring Soon`, `Expired`, `HTTP Only`), days-remaining countdown bars, and auto-renewal timer daemon tracking (`certbot.timer`).
+- **Web Apps Hub Auto-SSL Hook:** Automatically provisions and activates HTTPS certificates for newly deployed applications (WordPress, Nextcloud, Ghost, etc.) during 1-Click deployment.
+- **Safe Revocation & HTTP Fallback:** Revokes certificates via ACME and automatically downgrades Nginx virtual hosts back to clean HTTP port 80 to eliminate downtime.
 
 ### 💾 Disaster Recovery Engine
 - **Streaming Zstandard (`zstd`) Compression:** High-speed, high-ratio compression of application configurations, databases, and system paths.

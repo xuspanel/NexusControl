@@ -43,6 +43,7 @@ const securityRouter = require('./securityRouter');
 const mysqlEngine = require('./mysqlEngine');
 const mysqlRouter = require('./mysqlRouter');
 const appHubRouter = require('./appHubRouter');
+const sslRouter = require('./sslRouter');
 
 // Ensure system storage directories exist on boot
 trash.initTrash().then(() => console.log('[BOOT] Trash directory initialized at /opt/NexusControl/.trash')).catch(err => console.error('[BOOT ERROR] Trash init:', err));
@@ -788,6 +789,9 @@ app.use('/api/mysql', auth.authMiddleware, mysqlRouter);
 
 // Protected Web Apps Hub (1-Click Installer) Endpoints
 app.use('/api/apphub', auth.authMiddleware, appHubRouter);
+
+// Protected SSL & Let's Encrypt Engine Endpoints
+app.use('/api/ssl', auth.authMiddleware, auth.requireRole(['superadmin', 'operator'], 'security'), sslRouter);
 
 if (process.env.NODE_ENV !== 'test') {
   dockerEngine.startBackgroundSampling(3500);

@@ -12,6 +12,7 @@ const vhostEngine = require('./vhostEngine');
 const portInspector = require('./portInspector');
 const mysqlEngine = require('./mysqlEngine');
 const postgresEngine = require('./postgresEngine');
+const sslEngine = require('./sslEngine');
 
 const APPDATA_BASE_DIR = process.env.APPHUB_DATA_DIR || '/opt/NexusControl/appdata';
 
@@ -273,7 +274,8 @@ async function installApp({
   domain,
   adminEmail = '',
   adminPassword = '',
-  customEnv = {}
+  customEnv = {},
+  enableSSL = false
 }) {
   if (!appId || typeof appId !== 'string') {
     throw new Error('Application ID is required.');
@@ -517,6 +519,27 @@ async function installApp({
       now
     );
 
+    // -------------------------------------------------------------
+    // Step 7: Auto-SSL Hook (Optional Let's Encrypt Provisioning)
+    // -------------------------------------------------------------
+    let sslResult = null;
+    if (enableSSL) {
+      try {
+        const certbotStatus = await sslEngine.checkCertbotStatus();
+        if (certbotStatus.isInstalled) {
+          const emailToUse = (adminEmail && sslEngine.isValidEmail(adminEmail))
+            ? adminEmail
+            : `admin@${cleanDomain}`;
+          sslResult = await sslEngine.provisionCert(cleanDomain, emailToUse);
+        } else {
+          sslResult = { warning: 'Certbot is not installed on this host. App deployed over HTTP.' };
+        }
+      } catch (sslErr) {
+        console.warn(`[AppHub] Auto-SSL provisioning notice for ${cleanDomain}:`, sslErr.message);
+        sslResult = { warning: `SSL provisioning skipped: ${sslErr.message}. App is accessible via HTTP.` };
+      }
+    }
+
     return {
       success: true,
       id: appIdRecord,
@@ -531,7 +554,8 @@ async function installApp({
         name: dbDetails.name,
         user: dbDetails.user
       },
-      url: `http://${cleanDomain}`
+      url: (sslResult && sslResult.success) ? `https://${cleanDomain}` : `http://${cleanDomain}`,
+      ssl: sslResult
     };
   } catch (err) {
     console.error(`[AppHub] Installation of ${appId} for ${cleanDomain} failed:`, err.message);

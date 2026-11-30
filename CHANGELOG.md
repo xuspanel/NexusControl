@@ -5,6 +5,15 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.14.0] - 2026-11-30
+
+### Added
+- **Added:** SSL & Let's Encrypt Engine (`/api/ssl`) automating 1-click certificate provisioning, renewal monitoring, and revocation across all Nginx virtual hosts.
+- **Added:** Certificate management dashboard with live status indicators (Active, Expiring Soon, Expired, Unsecured), expiry countdown, and auto-renewal timer daemon tracking.
+- **Added:** Auto-SSL hook in Web Apps Hub 1-Click Installer to automatically request and wire HTTPS certificates upon application launch.
+- **Added:** Atomic SSL Nginx template generator in `vhostEngine` supporting HTTP/2, Let's Encrypt ACME challenges, and 301 HTTPS redirection.
+- **Security:** Tamper-evident cryptographic audit log integration (`SSL_PROVISION`, `SSL_RENEW`, `SSL_REVOKE`) and strict parameter sandboxing against command injection.
+
 ## [v1.13.0] - 2026-10-05
 
 ### Added

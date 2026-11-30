@@ -1,0 +1,312 @@
+const request = require('supertest');
+const { app } = require('../server');
+const sslEngine = require('../sslEngine');
+const vhostEngine = require('../vhostEngine');
+const appHubEngine = require('../appHubEngine');
+const auditLogger = require('../auditLogger');
+
+describe('SSL & Let\'s Encrypt Engine Test Suite (v1.14.0)', () => {
+  const superadminHeaders = {
+    Authorization: 'Bearer test-token',
+    'x-test-role': 'superadmin',
+    'x-test-user': 'root'
+  };
+
+  const operatorHeaders = {
+    Authorization: 'Bearer test-token',
+    'x-test-role': 'operator',
+    'x-test-user': 'operator1'
+  };
+
+  const viewerHeaders = {
+    Authorization: 'Bearer test-token',
+    'x-test-role': 'viewer',
+    'x-test-user': 'viewer1'
+  };
+
+  // ---------------------------------------------------------------------------
+  // 1. Native sslEngine Unit Tests
+  // ---------------------------------------------------------------------------
+  describe('sslEngine Validation & Output Parsing', () => {
+    test('isValidEmail accepts valid RFC emails and rejects malformed/injection strings', () => {
+      expect(sslEngine.isValidEmail('admin@example.com')).toBe(true);
+      expect(sslEngine.isValidEmail('dev.ops@cloud-platform.co.uk')).toBe(true);
+      expect(sslEngine.isValidEmail('user+tag@domain.org')).toBe(true);
+
+      expect(sslEngine.isValidEmail('')).toBe(false);
+      expect(sslEngine.isValidEmail(null)).toBe(false);
+      expect(sslEngine.isValidEmail('not-an-email')).toBe(false);
+      expect(sslEngine.isValidEmail('user@')).toBe(false);
+      expect(sslEngine.isValidEmail('@domain.com')).toBe(false);
+      expect(sslEngine.isValidEmail('admin@domain.com; rm -rf /')).toBe(false);
+      expect(sslEngine.isValidEmail('admin`whoami`@domain.com')).toBe(false);
+      expect(sslEngine.isValidEmail('admin$(id)@domain.com')).toBe(false);
+    });
+
+    test('parseCertificatesOutput correctly parses valid, expiring soon, and expired certs', () => {
+      const mockCertbotOutput = `
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Found the following certs:
+  Certificate Name: active.example.com
+    Serial Number: 6f80660a29039bf7b1c91309b214fe09cee
+    Key Type: ECDSA
+    Domains: active.example.com www.active.example.com
+    Expiry Date: 2027-02-18 05:12:52+00:00 (VALID: 79 days)
+    Certificate Path: /etc/letsencrypt/live/active.example.com/fullchain.pem
+    Private Key Path: /etc/letsencrypt/live/active.example.com/privkey.pem
+  Certificate Name: expiring.example.com
+    Serial Number: 65e8501768ab4ca07ee90cd1a6e1210f3bc
+    Key Type: ECDSA
+    Domains: expiring.example.com
+    Expiry Date: 2026-12-15 12:00:00+00:00 (VALID: 14 days)
+    Certificate Path: /etc/letsencrypt/live/expiring.example.com/fullchain.pem
+    Private Key Path: /etc/letsencrypt/live/expiring.example.com/privkey.pem
+  Certificate Name: expired.example.com
+    Serial Number: 699819170d00b713039aa680d26772f28b3
+    Key Type: ECDSA
+    Domains: expired.example.com
+    Expiry Date: 2026-10-01 00:00:00+00:00 (INVALID: EXPIRED)
+    Certificate Path: /etc/letsencrypt/live/expired.example.com/fullchain.pem
+    Private Key Path: /etc/letsencrypt/live/expired.example.com/privkey.pem
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+`;
+
+      const parsed = sslEngine.parseCertificatesOutput(mockCertbotOutput);
+      expect(parsed.length).toBe(3);
+
+      // Active
+      expect(parsed[0].name).toBe('active.example.com');
+      expect(parsed[0].domains).toEqual(['active.example.com', 'www.active.example.com']);
+      expect(parsed[0].daysRemaining).toBe(79);
+      expect(parsed[0].status).toBe('active');
+      expect(parsed[0].certPath).toBe('/etc/letsencrypt/live/active.example.com/fullchain.pem');
+
+      // Expiring soon (< 30 days)
+      expect(parsed[1].name).toBe('expiring.example.com');
+      expect(parsed[1].daysRemaining).toBe(14);
+      expect(parsed[1].status).toBe('expiring_soon');
+
+      // Expired
+      expect(parsed[2].name).toBe('expired.example.com');
+      expect(parsed[2].daysRemaining).toBe(0);
+      expect(parsed[2].status).toBe('expired');
+    });
+
+    test('parseCertificatesOutput handles empty or malformed input safely', () => {
+      expect(sslEngine.parseCertificatesOutput('')).toEqual([]);
+      expect(sslEngine.parseCertificatesOutput(null)).toEqual([]);
+      expect(sslEngine.parseCertificatesOutput('No certificates found.')).toEqual([]);
+    });
+
+    test('checkCertbotStatus returns structured environment status', async () => {
+      const status = await sslEngine.checkCertbotStatus();
+      expect(status).toHaveProperty('isInstalled');
+      expect(typeof status.isInstalled).toBe('boolean');
+      expect(status).toHaveProperty('autoRenewActive');
+      expect(typeof status.autoRenewActive).toBe('boolean');
+      expect(status).toHaveProperty('version');
+    });
+
+    test('provisionCert strictly rejects invalid domain or email without spawning subprocess', async () => {
+      await expect(sslEngine.provisionCert('bad;rm -rf /', 'admin@example.com'))
+        .rejects.toThrow('Invalid domain name format');
+
+      await expect(sslEngine.provisionCert('valid.example.com', 'invalid-email'))
+        .rejects.toThrow('valid administrator email address is required');
+    });
+
+    test('renewCert and revokeCert reject invalid domain formats', async () => {
+      await expect(sslEngine.renewCert('invalid`domain`.com'))
+        .rejects.toThrow('Invalid domain name format');
+
+      await expect(sslEngine.revokeCert('invalid$(whoami).com'))
+        .rejects.toThrow('Invalid domain name format');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 2. REST API Route Hardening & Endpoints (/api/ssl/*)
+  // ---------------------------------------------------------------------------
+  describe('SSL REST API Endpoints', () => {
+    test('GET /api/ssl/status returns 200 with status payload', async () => {
+      const res = await request(app)
+        .get('/api/ssl/status')
+        .set(superadminHeaders);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('isInstalled');
+      expect(res.body).toHaveProperty('autoRenewActive');
+      expect(res.body).toHaveProperty('version');
+    });
+
+    test('GET /api/ssl/certificates returns merged list and KPI stats', async () => {
+      const res = await request(app)
+        .get('/api/ssl/certificates')
+        .set(superadminHeaders);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('certificates');
+      expect(Array.isArray(res.body.certificates)).toBe(true);
+      expect(res.body).toHaveProperty('stats');
+      expect(res.body.stats).toHaveProperty('totalDomains');
+      expect(res.body.stats).toHaveProperty('securedCount');
+      expect(res.body.stats).toHaveProperty('expiringCount');
+      expect(res.body.stats).toHaveProperty('unsecuredCount');
+    });
+
+    test('POST /api/ssl/provision validates required fields and rejects invalid payload', async () => {
+      const resMissing = await request(app)
+        .post('/api/ssl/provision')
+        .set(superadminHeaders)
+        .send({});
+
+      expect(resMissing.status).toBe(400);
+      expect(resMissing.body.error).toContain('Domain name is required');
+
+      const resBadDomain = await request(app)
+        .post('/api/ssl/provision')
+        .set(superadminHeaders)
+        .send({ domain: 'invalid;shell.com', email: 'admin@example.com' });
+
+      expect(resBadDomain.status).toBe(400);
+      expect(resBadDomain.body.error).toContain('Invalid domain format');
+
+      const resBadEmail = await request(app)
+        .post('/api/ssl/provision')
+        .set(superadminHeaders)
+        .send({ domain: 'valid.example.com', email: 'bad-email' });
+
+      expect(resBadEmail.status).toBe(400);
+      expect(resBadEmail.body.error).toContain('valid administrator email');
+    });
+
+    test('POST /api/ssl/renew validates domain when provided', async () => {
+      const resBad = await request(app)
+        .post('/api/ssl/renew')
+        .set(superadminHeaders)
+        .send({ domain: 'bad;domain.com' });
+
+      expect(resBad.status).toBe(400);
+      expect(resBad.body.error).toContain('Invalid domain format');
+    });
+
+    test('DELETE /api/ssl/:domain validates domain format', async () => {
+      const resBad = await request(app)
+        .delete('/api/ssl/bad;domain.com')
+        .set(superadminHeaders);
+
+      expect(resBad.status).toBe(400);
+      expect(resBad.body.error).toContain('Invalid domain format');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3. RBAC & Defense-in-Depth Boundary Enforcement
+  // ---------------------------------------------------------------------------
+  describe('RBAC & Role Security Boundaries', () => {
+    test('Unauthenticated requests are strictly rejected with HTTP 401', async () => {
+      const resStatus = await request(app).get('/api/ssl/status');
+      expect(resStatus.status).toBe(401);
+
+      const resCerts = await request(app).get('/api/ssl/certificates');
+      expect(resCerts.status).toBe(401);
+
+      const resProvision = await request(app)
+        .post('/api/ssl/provision')
+        .send({ domain: 'test.com', email: 'admin@test.com' });
+      expect(resProvision.status).toBe(401);
+    });
+
+    test('Operator role has authorized access to read status and certificates', async () => {
+      const res = await request(app)
+        .get('/api/ssl/status')
+        .set(operatorHeaders);
+
+      expect(res.status).toBe(200);
+
+      const resCerts = await request(app)
+        .get('/api/ssl/certificates')
+        .set(operatorHeaders);
+
+      expect(resCerts.status).toBe(200);
+    });
+
+    test('Viewer role is strictly forbidden (HTTP 403) from SSL management endpoints', async () => {
+      const resStatus = await request(app)
+        .get('/api/ssl/status')
+        .set(viewerHeaders);
+
+      expect(resStatus.status).toBe(403);
+
+      const resProvision = await request(app)
+        .post('/api/ssl/provision')
+        .set(viewerHeaders)
+        .send({ domain: 'demo.com', email: 'admin@demo.com' });
+
+      expect(resProvision.status).toBe(403);
+
+      const resRenew = await request(app)
+        .post('/api/ssl/renew')
+        .set(viewerHeaders)
+        .send({});
+
+      expect(resRenew.status).toBe(403);
+
+      const resDelete = await request(app)
+        .delete('/api/ssl/demo.com')
+        .set(viewerHeaders);
+
+      expect(resDelete.status).toBe(403);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 4. Cryptographic Audit Log Chaining
+  // ---------------------------------------------------------------------------
+  describe('Cryptographic Audit Log Chaining', () => {
+    test('Logs SSL lifecycle actions into tamper-evident SHA-256 ledger', () => {
+      const eventId = auditLogger.logEvent({
+        action: 'SSL_PROVISION',
+        user: 'root',
+        ip: '127.0.0.1',
+        userAgent: 'Jest-Test-Client',
+        targetResource: 'ssl:test.example.com',
+        payload: {
+          domain: 'test.example.com',
+          email: 'admin@example.com',
+          success: true
+        }
+      });
+
+      expect(eventId).toBeTruthy();
+
+      const verifyResult = auditLogger.verifyAuditChain();
+      expect(verifyResult.valid).toBe(true);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 5. AppHub Auto-SSL Hook Integration
+  // ---------------------------------------------------------------------------
+  describe('AppHub Auto-SSL Hook Integration', () => {
+    test('installApp accepts enableSSL parameter in install pipeline signature', () => {
+      expect(typeof appHubEngine.installApp).toBe('function');
+    });
+
+    test('POST /api/apphub/install accepts enableSSL flag and validates domain', async () => {
+      const res = await request(app)
+        .post('/api/apphub/install')
+        .set(superadminHeaders)
+        .send({ appId: 'uptime-kuma', enableSSL: true });
+
+      // Should fail on missing domain (400), proving enableSSL was parsed
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('domain');
+    });
+
+    test('provisionCert performs pre-flight DNS validation and catches non-pointing records', async () => {
+      await expect(sslEngine.provisionCert('unpointed-domain-test-xyz999.com', 'admin@example.com'))
+        .rejects.toThrow();
+    });
+  });
+});

@@ -29,6 +29,7 @@ export default function AppInstallModal({ app, isOpen, onClose, onSuccess, token
   const [domain, setDomain] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
+  const [enableSSL, setEnableSSL] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [isDeploying, setIsDeploying] = useState(false);
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
@@ -41,6 +42,7 @@ export default function AppInstallModal({ app, isOpen, onClose, onSuccess, token
       setDomain('');
       setAdminEmail('');
       setAdminPassword('');
+      setEnableSSL(false);
       setError(null);
       setDeployedResult(null);
       setIsDeploying(false);
@@ -97,7 +99,8 @@ export default function AppInstallModal({ app, isOpen, onClose, onSuccess, token
           appId: app.id,
           domain: domain.trim(),
           adminEmail: adminEmail.trim(),
-          adminPassword: adminPassword.trim()
+          adminPassword: adminPassword.trim(),
+          enableSSL
         })
       });
 
@@ -178,7 +181,7 @@ export default function AppInstallModal({ app, isOpen, onClose, onSuccess, token
                 <div className="flex items-center justify-between">
                   <span className="text-zinc-400 font-sans">Domain:</span>
                   <a
-                    href={`http://${deployedResult.domain}`}
+                    href={deployedResult.url || `http://${deployedResult.domain}`}
                     target="_blank"
                     rel="noreferrer"
                     className="text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 font-semibold"
@@ -206,6 +209,15 @@ export default function AppInstallModal({ app, isOpen, onClose, onSuccess, token
                     <span className="text-zinc-800 dark:text-zinc-200">{deployedResult.dbDetails.user}</span>
                   </div>
                 )}
+
+                {deployedResult.ssl && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-zinc-400 font-sans">SSL / HTTPS:</span>
+                    <span className={`text-xs font-mono px-2 py-0.5 rounded-full ${deployedResult.ssl.success ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20' : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'}`}>
+                      {deployedResult.ssl.success ? 'Secured (HTTPS)' : 'Warning / HTTP Fallback'}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Action Buttons */}
@@ -217,7 +229,7 @@ export default function AppInstallModal({ app, isOpen, onClose, onSuccess, token
                   Close
                 </button>
                 <a
-                  href={`http://${deployedResult.domain}`}
+                  href={deployedResult.url || `http://${deployedResult.domain}`}
                   target="_blank"
                   rel="noreferrer"
                   className="flex-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-xs font-semibold text-white flex items-center justify-center gap-1.5 shadow-xs transition-all"
@@ -354,6 +366,41 @@ export default function AppInstallModal({ app, isOpen, onClose, onSuccess, token
                     {showPassword ? 'Hide' : 'Show'}
                   </button>
                 </div>
+              </div>
+
+              {/* Enable Auto-SSL (Let's Encrypt) Toggle */}
+              <div className="flex items-center justify-between p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800">
+                <div className="flex items-center gap-2.5">
+                  <div className={`p-1.5 rounded-lg border transition-colors ${enableSSL ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500' : 'bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-400'}`}>
+                    <Lock className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
+                      <span>Enable Auto-SSL</span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-500 border border-sky-500/20">
+                        Let's Encrypt
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-zinc-400">
+                      Automatically issue certificate and activate HTTPS on deployment
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enableSSL}
+                  onClick={() => setEnableSSL(!enableSSL)}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                    enableSSL ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-700'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                      enableSSL ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
               </div>
 
               {/* Informational Callout */}

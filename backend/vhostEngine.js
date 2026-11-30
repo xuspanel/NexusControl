@@ -72,13 +72,16 @@ function renderVHostTemplate(domain, config = {}) {
     supportWebSocket = true,
     supportSse = true,
     redirectCode = 301,
-    webRoot = `/var/www/${domain}/html`
+    webRoot = `/var/www/${domain}/html`,
+    ssl = false,
+    certPath = `/etc/letsencrypt/live/${domain}/fullchain.pem`,
+    keyPath = `/etc/letsencrypt/live/${domain}/privkey.pem`
   } = config;
 
   let bodyDirective = `client_max_body_size ${clientMaxBodySize || '0'};`;
 
   let mainLocation = '';
-  let metadataComment = `# Type: ${type}\n# Target: ${target}\n# BodySize: ${clientMaxBodySize || '0'}\n# WebSocket: ${!!supportWebSocket}\n# SSE: ${!!supportSse}`;
+  let metadataComment = `# Type: ${type}\n# Target: ${target}\n# BodySize: ${clientMaxBodySize || '0'}\n# WebSocket: ${!!supportWebSocket}\n# SSE: ${!!supportSse}\n# SSL: ${!!ssl}`;
 
   if (type === 'proxy') {
     let normalizedTarget = target.trim();
@@ -110,7 +113,7 @@ function renderVHostTemplate(domain, config = {}) {
     }`;
   } else if (type === 'static') {
     const rootPath = path.resolve(webRoot.trim());
-    metadataComment = `# Type: static\n# Target: ${rootPath}\n# BodySize: ${clientMaxBodySize || '0'}`;
+    metadataComment = `# Type: static\n# Target: ${rootPath}\n# BodySize: ${clientMaxBodySize || '0'}\n# SSL: ${!!ssl}`;
 
     mainLocation = `
     root ${rootPath};
@@ -121,7 +124,7 @@ function renderVHostTemplate(domain, config = {}) {
     }`;
   } else if (type === 'redirect') {
     const code = Number(redirectCode) === 302 ? 302 : 301;
-    metadataComment = `# Type: redirect\n# Target: ${target.trim()}\n# Code: ${code}`;
+    metadataComment = `# Type: redirect\n# Target: ${target.trim()}\n# Code: ${code}\n# SSL: ${!!ssl}`;
 
     mainLocation = `
     location / {
@@ -129,6 +132,51 @@ function renderVHostTemplate(domain, config = {}) {
     }`;
   } else {
     throw new Error(`Unsupported vHost type: ${type}`);
+  }
+
+  if (ssl) {
+    return `${SIGNATURE_HEADER}
+# Domain: ${domain}
+# GeneratedAt: ${new Date().toISOString()}
+${metadataComment}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${domain};
+
+    # Let's Encrypt ACME HTTP-01 Challenge Directory
+    location /.well-known/acme-challenge/ {
+        root /var/www/html;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name ${domain};
+
+    ssl_certificate ${certPath};
+    ssl_certificate_key ${keyPath};
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers HIGH:!aNULL:!MD5;
+    ssl_prefer_server_ciphers on;
+
+    # Let's Encrypt ACME HTTP-01 Challenge Directory
+    location /.well-known/acme-challenge/ {
+        root /var/www/html;
+    }
+
+    # Upload & Body Size Limits
+    ${bodyDirective}
+${mainLocation}
+}
+`;
   }
 
   return `${SIGNATURE_HEADER}
@@ -413,6 +461,7 @@ function parseVHostMetadata(filePath, content) {
   let bodySize = '0';
   let webSocket = true;
   let sse = true;
+  let ssl = false;
   let createdAt = null;
 
   for (const line of lines) {
@@ -429,6 +478,8 @@ function parseVHostMetadata(filePath, content) {
       webSocket = trimmed.replace('# WebSocket:', '').trim() === 'true';
     } else if (trimmed.startsWith('# SSE:')) {
       sse = trimmed.replace('# SSE:', '').trim() === 'true';
+    } else if (trimmed.startsWith('# SSL:')) {
+      ssl = trimmed.replace('# SSL:', '').trim() === 'true';
     } else if (trimmed.startsWith('# GeneratedAt:')) {
       createdAt = trimmed.replace('# GeneratedAt:', '').trim();
     }
@@ -454,7 +505,7 @@ function parseVHostMetadata(filePath, content) {
   }
 
   // Check if SSL is enabled in config
-  const hasSslInConfig = content.includes('listen 443 ssl') || content.includes('ssl_certificate');
+  const hasSslInConfig = ssl || content.includes('listen 443 ssl') || content.includes('ssl_certificate');
 
   return {
     domain,
@@ -465,6 +516,7 @@ function parseVHostMetadata(filePath, content) {
     webSocket,
     sse,
     hasSslInConfig,
+    ssl: hasSslInConfig,
     createdAt,
     filename
   };
@@ -676,6 +728,47 @@ async function issueSslCertificate(domain, email, options = {}) {
   }
 }
 
+/**
+ * Enable SSL for an existing vHost
+ */
+async function enableSsl(domain, options = {}) {
+  const cleanDomain = String(domain || '').trim().toLowerCase();
+  if (!isValidDomain(cleanDomain)) {
+    throw new Error(`Invalid domain name: "${cleanDomain}"`);
+  }
+
+  const vhost = getVHostConfig(cleanDomain);
+  const meta = parseVHostMetadata(vhost.filePath, vhost.content);
+
+  const certPath = options.certPath || `/etc/letsencrypt/live/${cleanDomain}/fullchain.pem`;
+  const keyPath = options.keyPath || `/etc/letsencrypt/live/${cleanDomain}/privkey.pem`;
+
+  return createOrUpdateVHost(cleanDomain, {
+    ...meta,
+    ssl: true,
+    certPath,
+    keyPath
+  });
+}
+
+/**
+ * Revert an existing vHost to HTTP-only
+ */
+async function disableSsl(domain) {
+  const cleanDomain = String(domain || '').trim().toLowerCase();
+  if (!isValidDomain(cleanDomain)) {
+    throw new Error(`Invalid domain name: "${cleanDomain}"`);
+  }
+
+  const vhost = getVHostConfig(cleanDomain);
+  const meta = parseVHostMetadata(vhost.filePath, vhost.content);
+
+  return createOrUpdateVHost(cleanDomain, {
+    ...meta,
+    ssl: false
+  });
+}
+
 module.exports = {
   isValidDomain,
   renderVHostTemplate,
@@ -687,6 +780,8 @@ module.exports = {
   checkCertificates,
   verifyDnsRecord,
   issueSslCertificate,
+  enableSsl,
+  disableSsl,
   testNginxSyntax,
   reloadNginx,
   SIGNATURE_HEADER,

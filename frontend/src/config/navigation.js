@@ -16,7 +16,8 @@ import {
   Clock,
   Layers,
   ShieldAlert,
-  Rocket
+  Rocket,
+  Lock
 } from 'lucide-react';
 
 /**
@@ -164,6 +165,16 @@ export const NAV_ITEMS = [
     label: 'Security'
   },
   {
+    id: 'ssl',
+    label: 'SSL & Certificates',
+    description: 'Let\'s Encrypt 1-click provisioning, auto-renewal timers & certificate lifecycle',
+    icon: 'Lock',
+    iconComponent: Lock,
+    shortcut: 's',
+    primaryMobile: false,
+    roles: ['superadmin', 'operator']
+  },
+  {
     id: 'security',
     label: 'Firewall & Shield',
     description: 'Host firewall (UFW/Firewalld), port rules & Fail2ban intrusion defense',
@@ -280,7 +291,10 @@ const ALIAS_MAP = {
   apphub: 'apphub',
   firewall: 'security',
   fail2ban: 'security',
-  intrusion: 'security'
+  intrusion: 'security',
+  ssl: 'ssl',
+  certificates: 'ssl',
+  letsencrypt: 'ssl'
 };
 
 export function getNavItem(id) {

@@ -5,6 +5,13 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.14.4] - 2026-11-30
+
+### Fixed
+- **Fixed:** Resolved `Uncaught ReferenceError: Cannot access 'Ie' before initialization` blank screen crash in `frontend/src/components/ssl/SslView.jsx` caused by a Temporal Dead Zone (TDZ) circular reference between `useCallback` hook `trackJob` and `fetchData`.
+- **Fixed:** Decoupled polling completion handler using a mutable `useRef` reference (`fetchDataRef`), eliminating the uninitialized dependency and guaranteeing stable hook declaration order.
+- **Fixed:** Added automatic interval cleanup on component unmount (`activeIntervals.current.forEach(clearInterval)`) to prevent zombie background pollers when navigating away from the SSL view.
+
 ## [v1.14.3] - 2026-11-30
 
 ### Added

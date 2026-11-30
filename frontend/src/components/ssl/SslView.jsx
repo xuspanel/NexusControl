@@ -64,6 +64,8 @@ export default function SslView({ token, onShowToast }) {
   // Active Asynchronous FIFO Jobs
   const [activeJobs, setActiveJobs] = useState([]);
   const activePollers = useRef(new Set());
+  const activeIntervals = useRef(new Map());
+  const fetchDataRef = useRef(null);
 
   // Global concurrency guard
   const isAnyActionRunning = isIssuing || isRevoking || isRenewingAll || Boolean(renewingDomain);
@@ -99,6 +101,7 @@ export default function SslView({ token, onShowToast }) {
         if (!res.ok) {
           if (res.status === 404) {
             clearInterval(interval);
+            activeIntervals.current.delete(jobId);
             activePollers.current.delete(jobId);
             setActiveJobs((prev) => prev.filter((j) => j.id !== jobId));
           }
@@ -112,6 +115,7 @@ export default function SslView({ token, onShowToast }) {
 
         if (job.status === 'completed') {
           clearInterval(interval);
+          activeIntervals.current.delete(jobId);
           activePollers.current.delete(jobId);
           if (job.selfHealed) {
             onShowToast?.(
@@ -121,12 +125,13 @@ export default function SslView({ token, onShowToast }) {
           } else {
             onShowToast?.(job.message || `SSL ${job.type} completed for ${job.domain}!`, 'success');
           }
-          fetchData(true);
+          fetchDataRef.current?.(true);
           setTimeout(() => {
             setActiveJobs((prev) => prev.filter((j) => j.id !== jobId));
           }, 3500);
         } else if (job.status === 'skipped') {
           clearInterval(interval);
+          activeIntervals.current.delete(jobId);
           activePollers.current.delete(jobId);
           onShowToast?.(
             job.message || `Certificate for ${job.domain} not yet due for renewal (>30 days remaining).`,
@@ -137,6 +142,7 @@ export default function SslView({ token, onShowToast }) {
           }, 3500);
         } else if (job.status === 'failed') {
           clearInterval(interval);
+          activeIntervals.current.delete(jobId);
           activePollers.current.delete(jobId);
           onShowToast?.(
             job.error || job.message || `SSL ${job.type} failed for ${job.domain}.`,
@@ -150,7 +156,9 @@ export default function SslView({ token, onShowToast }) {
         console.warn(`[SSL] Polling error for job ${jobId}:`, err.message);
       }
     }, 2000);
-  }, [token, onShowToast, fetchData]);
+
+    activeIntervals.current.set(jobId, interval);
+  }, [token, onShowToast]);
 
   // Fetch status, certificates & active jobs
   const fetchData = useCallback(async (isRefresh = false) => {
@@ -212,9 +220,23 @@ export default function SslView({ token, onShowToast }) {
     }
   }, [token, onShowToast, trackJob]);
 
+  // Keep fetchDataRef up to date
+  useEffect(() => {
+    fetchDataRef.current = fetchData;
+  }, [fetchData]);
+
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  // Cleanup active intervals on unmount
+  useEffect(() => {
+    return () => {
+      activeIntervals.current.forEach((intervalId) => clearInterval(intervalId));
+      activeIntervals.current.clear();
+      activePollers.current.clear();
+    };
+  }, []);
 
   // Copy helper
   const copyToClipboard = (text, key) => {
@@ -427,7 +449,7 @@ export default function SslView({ token, onShowToast }) {
               SSL & Let's Encrypt Engine
             </h1>
             <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-              v1.14.3
+              v1.14.4
             </span>
             {activeJobs.length > 0 && (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-medium rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 animate-pulse">

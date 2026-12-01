@@ -19,6 +19,7 @@ backend/*.db-wal
 backend/*.db-shm
 .uploads/
 .trash/
+appdata/
 
 # OS Files
 .DS_Store

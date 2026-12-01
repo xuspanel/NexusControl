@@ -111,11 +111,16 @@ function initDb(databaseInstance) {
       db_pass TEXT,
       admin_email TEXT,
       status TEXT DEFAULT 'installed',
+      health_detail TEXT,
+      last_error TEXT,
       data_dir TEXT,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
   `);
+
+  try { db.exec(`ALTER TABLE installed_apps ADD COLUMN health_detail TEXT;`); } catch {}
+  try { db.exec(`ALTER TABLE installed_apps ADD COLUMN last_error TEXT;`); } catch {}
 
   selectUserByUsernameStmt = db.prepare(`
     SELECT * FROM users WHERE username = ? COLLATE NOCASE

@@ -18,6 +18,7 @@ import AppCard from './AppCard';
 import AppInstallModal from './AppInstallModal';
 import InstalledAppsGrid from './InstalledAppsGrid';
 import UninstallModal from './UninstallModal';
+import AppLogsModal from './AppLogsModal';
 
 export default function AppHubView({ token, onShowToast, onNavigateTab }) {
   const [activeSubTab, setActiveSubTab] = useState('marketplace'); // 'marketplace' | 'installed'
@@ -34,6 +35,7 @@ export default function AppHubView({ token, onShowToast, onNavigateTab }) {
   // Modals
   const [installModalApp, setInstallModalApp] = useState(null);
   const [uninstallTargetApp, setUninstallTargetApp] = useState(null);
+  const [logsTargetApp, setLogsTargetApp] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   const authHeaders = useMemo(() => ({
@@ -50,7 +52,7 @@ export default function AppHubView({ token, onShowToast, onNavigateTab }) {
     try {
       const [catalogRes, installedRes] = await Promise.all([
         fetch('/api/apphub/catalog', { headers: authHeaders }),
-        fetch('/api/apphub/installed', { headers: authHeaders })
+        fetch('/api/apps', { headers: authHeaders })
       ]);
 
       if (!catalogRes.ok) {
@@ -77,6 +79,28 @@ export default function AppHubView({ token, onShowToast, onNavigateTab }) {
   useEffect(() => {
     loadData(false);
   }, [loadData]);
+
+  // Silent background 3s polling of /api/apps whenever any app is initializing ('booting')
+  const hasBootingApps = useMemo(
+    () => installedApps.some((a) => a.status === 'booting'),
+    [installedApps]
+  );
+
+  useEffect(() => {
+    if (!hasBootingApps || !token) return;
+    const pollTimer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/apps?t=${Date.now()}`, { headers: authHeaders });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data)) {
+            setInstalledApps(data);
+          }
+        }
+      } catch (_) {}
+    }, 3000);
+    return () => clearInterval(pollTimer);
+  }, [hasBootingApps, token, authHeaders]);
 
   // Extract unique categories from catalog
   const categories = useMemo(() => {
@@ -140,6 +164,7 @@ export default function AppHubView({ token, onShowToast, onNavigateTab }) {
   };
 
   const runningCount = installedApps.filter(a => a.status === 'running').length;
+  const bootingCount = installedApps.filter(a => a.status === 'booting').length;
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
@@ -169,6 +194,16 @@ export default function AppHubView({ token, onShowToast, onNavigateTab }) {
                 <span className="text-zinc-500 dark:text-zinc-400">Running:</span>
                 <span className="font-semibold text-zinc-900 dark:text-zinc-100">{runningCount}</span>
               </div>
+              {bootingCount > 0 && (
+                <>
+                  <span className="text-zinc-300 dark:text-zinc-700">|</span>
+                  <div className="flex items-center gap-1.5 text-sky-600 dark:text-sky-400 animate-pulse">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>Initializing:</span>
+                    <span className="font-semibold">{bootingCount}</span>
+                  </div>
+                </>
+              )}
               <span className="text-zinc-300 dark:text-zinc-700">|</span>
               <div className="flex items-center gap-1.5">
                 <span className="text-zinc-500 dark:text-zinc-400">Total:</span>
@@ -302,6 +337,7 @@ export default function AppHubView({ token, onShowToast, onNavigateTab }) {
           <InstalledAppsGrid
             apps={installedApps}
             onUninstall={(target) => setUninstallTargetApp(target)}
+            onViewLogs={(target) => setLogsTargetApp(target)}
             onRefresh={() => loadData(true)}
           />
         </div>
@@ -313,6 +349,11 @@ export default function AppHubView({ token, onShowToast, onNavigateTab }) {
         isOpen={Boolean(installModalApp)}
         onClose={() => setInstallModalApp(null)}
         onSuccess={handleDeploySuccess}
+        onViewLogs={(deployedApp) => {
+          setInstallModalApp(null);
+          setActiveSubTab('installed');
+          setLogsTargetApp(deployedApp);
+        }}
         token={token}
       />
 
@@ -323,6 +364,14 @@ export default function AppHubView({ token, onShowToast, onNavigateTab }) {
         onClose={() => setUninstallTargetApp(null)}
         onConfirm={handleUninstallConfirm}
         isDeleting={isDeleting}
+      />
+
+      {/* 5. Live Container Logs Modal */}
+      <AppLogsModal
+        app={logsTargetApp}
+        isOpen={Boolean(logsTargetApp)}
+        onClose={() => setLogsTargetApp(null)}
+        token={token}
       />
     </div>
   );

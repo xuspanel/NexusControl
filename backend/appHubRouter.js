@@ -18,15 +18,33 @@ router.get('/catalog', (req, res) => {
   }
 });
 
-// 2. GET /installed: List all installed apps merged with live Docker container telemetry
-router.get('/installed', async (req, res) => {
+// 2. GET / & GET /installed: List all installed apps merged with live Docker container telemetry
+const handleListInstalled = async (req, res) => {
   try {
     const apps = await appHubEngine.listInstalledApps();
     res.json(apps);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
-});
+};
+
+router.get('/', handleListInstalled);
+router.get('/installed', handleListInstalled);
+
+// 2b. GET /:id/logs & GET /installed/:id/logs: Inspect container logs
+const handleGetLogs = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const tail = req.query.tail ? parseInt(req.query.tail, 10) : 50;
+    const result = await appHubEngine.getAppLogs(id, tail);
+    res.json(result);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+};
+
+router.get('/:id/logs', auth.requireRole(['superadmin', 'operator'], 'apphub'), handleGetLogs);
+router.get('/installed/:id/logs', auth.requireRole(['superadmin', 'operator'], 'apphub'), handleGetLogs);
 
 // 3. POST /install: Trigger 1-Click App Provisioning Pipeline
 router.post('/install', auth.requireRole(['superadmin', 'operator'], 'apphub'), async (req, res) => {

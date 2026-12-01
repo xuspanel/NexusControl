@@ -789,6 +789,7 @@ app.use('/api/mysql', auth.authMiddleware, mysqlRouter);
 
 // Protected Web Apps Hub (1-Click Installer) Endpoints
 app.use('/api/apphub', auth.authMiddleware, appHubRouter);
+app.use('/api/apps', auth.authMiddleware, appHubRouter);
 
 // Protected SSL & Let's Encrypt Engine Endpoints
 app.use('/api/ssl', auth.authMiddleware, auth.requireRole(['superadmin', 'operator'], 'security'), sslRouter);

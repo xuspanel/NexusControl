@@ -5,6 +5,15 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.15.3] - 2026-12-01
+
+### Added & Fixed
+- **Docker-to-Host Database Bridge Provisioner (`backend/appHubEngine.js`):** Added `ensureDockerHostDbConnectivity(dbType)` before starting DB-backed apps (`mysql`/`mariadb` 3306, `postgres` 5432). Dynamically resolves the Docker bridge gateway IP, ensures OS-agnostic firewall rules (`ufw allow in on docker0` on Ubuntu/Debian or `firewalld` rich rules on AlmaLinux/RHEL without opening DB ports publicly), writes an isolated MariaDB drop-in (`99-nexuscontrol-docker.cnf`) when bound exclusively to `127.0.0.1` behind an active firewall, and verifies live TCP reachability via Node's native `net.createConnection` before container launch.
+- **Post-Deploy Container Readiness Monitor & Zombie Cleanup (`backend/appHubEngine.js`, `backend/db.js`, `backend/appHubRouter.js`):** New deployments start in `booting` status and run a background `monitorAppReadiness` loop (3s interval, 120s max) inspecting `docker inspect` state and probing `http://127.0.0.1:<port>/` via native `http.get`, transitioning to `running` on HTTP `< 500` or `unhealthy` with captured container logs (`health_detail` / `last_error`). Registered `docker rm -f <containerName>` rollback prior to `docker run` so failed or `Created` zombie containers are always purged.
+- **Container Logs API (`GET /api/apps/:id/logs?tail=50`):** Added RBAC-protected log inspection endpoint mounted on both `/api/apps` and `/api/apphub`.
+- **App-Grade Nginx Proxy Profiles (`backend/vhostEngine.js`):** Upgraded Web Apps Hub reverse proxy templates with `proxy_connect_timeout 60s;`, `proxy_send_timeout 300s;`, `proxy_read_timeout 300s;`, `proxy_request_buffering off;`, WebSocket headers, and `client_max_body_size 512M;` (`10G` for Nextcloud), preserved across SSL enable/disable cycles.
+- **Frontend Booting UI & Container Log Viewer (`AppHubView.jsx`, `InstalledAppsGrid.jsx`, `AppInstallModal.jsx`, `AppLogsModal.jsx`):** Added silent 3s polling of `/api/apps` while apps are `booting`, pulsing **"Initializing..."** status badges, disabled **"Open Application"** buttons until HTTP readiness completes, automatic warning banners for `unhealthy` apps, and a dark terminal **Logs** modal.
+
 ## [v1.15.2] - 2026-12-01
 
 ### Fixed

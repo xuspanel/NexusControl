@@ -68,20 +68,39 @@ function renderVHostTemplate(domain, config = {}) {
   const {
     type = 'proxy',
     target = 'http://127.0.0.1:8888',
-    clientMaxBodySize = '0',
+    appId = null,
+    appTemplate = null,
     supportWebSocket = true,
     supportSse = true,
     redirectCode = 301,
     webRoot = `/var/www/${domain}/html`,
     ssl = false,
     certPath = `/etc/letsencrypt/live/${domain}/fullchain.pem`,
-    keyPath = `/etc/letsencrypt/live/${domain}/privkey.pem`
+    keyPath = `/etc/letsencrypt/live/${domain}/privkey.pem`,
+    proxyConnectTimeout,
+    proxySendTimeout,
+    proxyReadTimeout,
+    proxyRequestBuffering
   } = config;
 
-  let bodyDirective = `client_max_body_size ${clientMaxBodySize || '0'};`;
+  const resolvedAppTemplate = (appTemplate || appId || '').toString().trim().toLowerCase() || null;
+  const isAppProfile = Boolean(resolvedAppTemplate);
+
+  // App-grade upload size defaults: 10G for Nextcloud, 512M for other Web Apps Hub deployments
+  const resolvedBodySize = config.clientMaxBodySize !== undefined && config.clientMaxBodySize !== null && config.clientMaxBodySize !== ''
+    ? config.clientMaxBodySize
+    : (resolvedAppTemplate === 'nextcloud' ? '10G' : (isAppProfile ? '512M' : '0'));
+
+  const connectTimeout = proxyConnectTimeout || '60s';
+  const sendTimeout = proxySendTimeout || (isAppProfile ? '300s' : '86400s');
+  const readTimeout = proxyReadTimeout || (isAppProfile ? '300s' : '86400s');
+  const disableRequestBuffering = proxyRequestBuffering === false || proxyRequestBuffering === 'off' || isAppProfile;
+
+  let bodyDirective = `client_max_body_size ${resolvedBodySize};`;
 
   let mainLocation = '';
-  let metadataComment = `# Type: ${type}\n# Target: ${target}\n# BodySize: ${clientMaxBodySize || '0'}\n# WebSocket: ${!!supportWebSocket}\n# SSE: ${!!supportSse}\n# SSL: ${!!ssl}`;
+  const appMetaLine = resolvedAppTemplate ? `\n# AppTemplate: ${resolvedAppTemplate}` : '';
+  let metadataComment = `# Type: ${type}\n# Target: ${target}\n# BodySize: ${resolvedBodySize}\n# WebSocket: ${!!supportWebSocket}\n# SSE: ${!!supportSse}\n# SSL: ${!!ssl}${appMetaLine}`;
 
   if (type === 'proxy') {
     let normalizedTarget = target.trim();
@@ -101,6 +120,9 @@ function renderVHostTemplate(domain, config = {}) {
         proxy_cache off;
         chunked_transfer_encoding off;` : '';
 
+    const reqBufferLine = disableRequestBuffering ? `
+        proxy_request_buffering off;` : '';
+
     mainLocation = `
     location / {
         proxy_pass ${normalizedTarget};
@@ -108,12 +130,13 @@ function renderVHostTemplate(domain, config = {}) {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 86400s;
-        proxy_send_timeout 86400s;${wsConfig}${sseConfig}
+        proxy_connect_timeout ${connectTimeout};
+        proxy_send_timeout ${sendTimeout};
+        proxy_read_timeout ${readTimeout};${reqBufferLine}${wsConfig}${sseConfig}
     }`;
   } else if (type === 'static') {
     const rootPath = path.resolve(webRoot.trim());
-    metadataComment = `# Type: static\n# Target: ${rootPath}\n# BodySize: ${clientMaxBodySize || '0'}\n# SSL: ${!!ssl}`;
+    metadataComment = `# Type: static\n# Target: ${rootPath}\n# BodySize: ${resolvedBodySize}\n# SSL: ${!!ssl}`;
 
     mainLocation = `
     root ${rootPath};
@@ -537,6 +560,7 @@ function parseVHostMetadata(filePath, content) {
   let webSocket = true;
   let sse = true;
   let ssl = false;
+  let appTemplate = null;
   let createdAt = null;
 
   for (const line of lines) {
@@ -555,6 +579,8 @@ function parseVHostMetadata(filePath, content) {
       sse = trimmed.replace('# SSE:', '').trim() === 'true';
     } else if (trimmed.startsWith('# SSL:')) {
       ssl = trimmed.replace('# SSL:', '').trim() === 'true';
+    } else if (trimmed.startsWith('# AppTemplate:')) {
+      appTemplate = trimmed.replace('# AppTemplate:', '').trim() || null;
     } else if (trimmed.startsWith('# GeneratedAt:')) {
       createdAt = trimmed.replace('# GeneratedAt:', '').trim();
     }
@@ -588,8 +614,12 @@ function parseVHostMetadata(filePath, content) {
     type,
     target,
     bodySize,
+    clientMaxBodySize: bodySize,
     webSocket,
+    supportWebSocket: webSocket,
     sse,
+    supportSse: sse,
+    appTemplate,
     hasSslInConfig,
     ssl: hasSslInConfig,
     createdAt,

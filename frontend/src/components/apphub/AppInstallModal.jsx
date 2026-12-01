@@ -14,18 +14,20 @@ import {
   Server,
   RefreshCw,
   Copy,
-  Check
+  Check,
+  Terminal,
+  AlertTriangle
 } from 'lucide-react';
 
 const DEPLOYMENT_STEPS = [
   'Allocating isolated host port & verifying network routes...',
-  'Provisioning dedicated database & access credentials...',
+  'Provisioning dedicated database & Docker bridge connectivity...',
   'Pulling Docker image & mounting persistent storage...',
-  'Wiring Nginx reverse proxy & validating syntax...',
-  'Finalizing deployment and initializing application container...'
+  'Wiring app-grade Nginx reverse proxy & validating syntax...',
+  'Starting container & verifying HTTP readiness...'
 ];
 
-export default function AppInstallModal({ app, isOpen, onClose, onSuccess, token }) {
+export default function AppInstallModal({ app, isOpen, onClose, onSuccess, onViewLogs, token }) {
   const [domain, setDomain] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
@@ -35,6 +37,8 @@ export default function AppInstallModal({ app, isOpen, onClose, onSuccess, token
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const [error, setError] = useState(null);
   const [deployedResult, setDeployedResult] = useState(null);
+  const [liveStatus, setLiveStatus] = useState(null);
+  const [liveHealthDetail, setLiveHealthDetail] = useState(null);
   const [copiedKey, setCopiedKey] = useState(null);
 
   useEffect(() => {
@@ -45,10 +49,36 @@ export default function AppInstallModal({ app, isOpen, onClose, onSuccess, token
       setEnableSSL(false);
       setError(null);
       setDeployedResult(null);
+      setLiveStatus(null);
+      setLiveHealthDetail(null);
       setIsDeploying(false);
       setCurrentStepIndex(0);
     }
   }, [isOpen, app]);
+
+  // Poll /api/apps every 3s while deployed app is still initializing ('booting')
+  useEffect(() => {
+    if (!isOpen || !deployedResult?.id || !token) return;
+    const currentStatus = liveStatus || deployedResult.status || 'booting';
+    if (currentStatus !== 'booting') return;
+
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/apps?t=${Date.now()}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (!res.ok) return;
+        const list = await res.json();
+        const found = Array.isArray(list) ? list.find((a) => a.id === deployedResult.id) : null;
+        if (found) {
+          setLiveStatus(found.status);
+          if (found.healthDetail) setLiveHealthDetail(found.healthDetail);
+        }
+      } catch (_) {}
+    }, 3000);
+
+    return () => clearInterval(timer);
+  }, [isOpen, deployedResult, liveStatus, token]);
 
   if (!isOpen || !app) return null;
 
@@ -160,86 +190,164 @@ export default function AppInstallModal({ app, isOpen, onClose, onSuccess, token
 
         {/* Modal Body */}
         <div className="p-6 overflow-y-auto space-y-5">
-          {deployedResult ? (
-            /* SUCCESS VIEW */
-            <div className="space-y-5 text-center py-2 animate-in zoom-in-95 duration-200">
-              <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 flex items-center justify-center mx-auto shadow-inner">
-                <CheckCircle2 className="w-8 h-8" />
-              </div>
+          {deployedResult ? (() => {
+            const effectiveStatus = liveStatus || deployedResult.status || 'booting';
+            const isReady = effectiveStatus === 'running';
+            const isBooting = effectiveStatus === 'booting';
+            const isUnhealthy = effectiveStatus === 'unhealthy';
 
-              <div>
-                <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
-                  {app.name} is Live!
-                </h3>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-                  Container, storage, and reverse proxy were deployed and configured successfully.
-                </p>
-              </div>
-
-              {/* Deployment Details Box */}
-              <div className="bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 text-left space-y-3 font-mono text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="text-zinc-400 font-sans">Domain:</span>
-                  <a
-                    href={deployedResult.url || `http://${deployedResult.domain}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 font-semibold"
-                  >
-                    <span>{deployedResult.domain}</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
+            return (
+              /* POST-DEPLOY STATUS VIEW */
+              <div className="space-y-5 text-center py-2 animate-in zoom-in-95 duration-200">
+                <div
+                  className={`w-14 h-14 rounded-2xl border flex items-center justify-center mx-auto shadow-inner ${
+                    isReady
+                      ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-500'
+                      : isUnhealthy
+                      ? 'bg-rose-500/10 border-rose-500/25 text-rose-500'
+                      : 'bg-sky-500/10 border-sky-500/25 text-sky-500'
+                  }`}
+                >
+                  {isReady ? (
+                    <CheckCircle2 className="w-8 h-8" />
+                  ) : isUnhealthy ? (
+                    <AlertTriangle className="w-8 h-8" />
+                  ) : (
+                    <Loader2 className="w-8 h-8 animate-spin" />
+                  )}
                 </div>
 
-                <div className="flex items-center justify-between">
-                  <span className="text-zinc-400 font-sans">Host Port:</span>
-                  <span className="text-zinc-800 dark:text-zinc-200">:{deployedResult.hostPort}</span>
+                <div>
+                  <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
+                    {isReady
+                      ? `${app.name} is Live!`
+                      : isUnhealthy
+                      ? `${app.name} Initialization Warning`
+                      : `Initializing ${app.name}...`}
+                  </h3>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+                    {isReady
+                      ? 'Container is healthy and responding to HTTP traffic.'
+                      : isUnhealthy
+                      ? 'The container failed its readiness probe. Inspect container logs for details.'
+                      : 'Container, storage, and reverse proxy are deployed. Waiting for application HTTP readiness to avoid 502 errors...'}
+                  </p>
                 </div>
 
-                {deployedResult.dbDetails?.name && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-400 font-sans">Database:</span>
-                    <span className="text-zinc-800 dark:text-zinc-200">{deployedResult.dbDetails.name}</span>
+                {isUnhealthy && liveHealthDetail && (
+                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-left text-[11px] font-mono text-rose-600 dark:text-rose-300 max-h-24 overflow-y-auto">
+                    {liveHealthDetail}
                   </div>
                 )}
 
-                {deployedResult.dbDetails?.user && (
+                {/* Deployment Details Box */}
+                <div className="bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 text-left space-y-3 font-mono text-xs">
                   <div className="flex items-center justify-between">
-                    <span className="text-zinc-400 font-sans">DB User:</span>
-                    <span className="text-zinc-800 dark:text-zinc-200">{deployedResult.dbDetails.user}</span>
-                  </div>
-                )}
-
-                {deployedResult.ssl && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-400 font-sans">SSL / HTTPS:</span>
-                    <span className={`text-xs font-mono px-2 py-0.5 rounded-full ${deployedResult.ssl.success ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20' : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'}`}>
-                      {deployedResult.ssl.success ? 'Secured (HTTPS)' : 'Warning / HTTP Fallback'}
+                    <span className="text-zinc-400 font-sans">Status:</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-mono uppercase border ${
+                        isReady
+                          ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
+                          : isUnhealthy
+                          ? 'bg-rose-500/10 text-rose-500 border-rose-500/20'
+                          : 'bg-sky-500/10 text-sky-500 border-sky-500/20 animate-pulse'
+                      }`}
+                    >
+                      {isBooting ? 'Initializing...' : effectiveStatus}
                     </span>
                   </div>
-                )}
-              </div>
 
-              {/* Action Buttons */}
-              <div className="flex items-center gap-3 pt-2">
-                <button
-                  onClick={onClose}
-                  className="flex-1 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700/80 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-300 transition-colors"
-                >
-                  Close
-                </button>
-                <a
-                  href={deployedResult.url || `http://${deployedResult.domain}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-xs font-semibold text-white flex items-center justify-center gap-1.5 shadow-xs transition-all"
-                >
-                  <span>Open Application</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+                  <div className="flex items-center justify-between">
+                    <span className="text-zinc-400 font-sans">Domain:</span>
+                    {isReady ? (
+                      <a
+                        href={deployedResult.url || `http://${deployedResult.domain}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 font-semibold"
+                      >
+                        <span>{deployedResult.domain}</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    ) : (
+                      <span className="text-zinc-700 dark:text-zinc-300 font-semibold">
+                        {deployedResult.domain}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-zinc-400 font-sans">Host Port:</span>
+                    <span className="text-zinc-800 dark:text-zinc-200">:{deployedResult.hostPort}</span>
+                  </div>
+
+                  {deployedResult.dbDetails?.name && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-zinc-400 font-sans">Database:</span>
+                      <span className="text-zinc-800 dark:text-zinc-200">{deployedResult.dbDetails.name}</span>
+                    </div>
+                  )}
+
+                  {deployedResult.dbDetails?.user && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-zinc-400 font-sans">DB User:</span>
+                      <span className="text-zinc-800 dark:text-zinc-200">{deployedResult.dbDetails.user}</span>
+                    </div>
+                  )}
+
+                  {deployedResult.ssl && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-zinc-400 font-sans">SSL / HTTPS:</span>
+                      <span className={`text-xs font-mono px-2 py-0.5 rounded-full ${deployedResult.ssl.success ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20' : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'}`}>
+                        {deployedResult.ssl.success ? 'Secured (HTTPS)' : 'Warning / HTTP Fallback'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Action Buttons */}
+                <div className="flex items-center gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-4 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700/80 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-300 transition-colors cursor-pointer"
+                  >
+                    Close
+                  </button>
+                  {onViewLogs && (
+                    <button
+                      type="button"
+                      onClick={() => onViewLogs({ ...deployedResult, status: effectiveStatus })}
+                      className="px-3.5 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700/80 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Terminal className="w-3.5 h-3.5" />
+                      <span>Logs</span>
+                    </button>
+                  )}
+                  {isReady ? (
+                    <a
+                      href={deployedResult.url || `http://${deployedResult.domain}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-xs font-semibold text-white flex items-center justify-center gap-1.5 shadow-xs transition-all"
+                    >
+                      <span>Open Application</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled
+                      className="flex-1 py-2.5 rounded-xl bg-zinc-200 dark:bg-zinc-800 text-xs font-semibold text-zinc-500 dark:text-zinc-400 flex items-center justify-center gap-1.5 cursor-not-allowed"
+                    >
+                      {isBooting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>{isBooting ? 'Initializing...' : 'Open Application'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          ) : isDeploying ? (
+            );
+          })() : isDeploying ? (
             /* DEPLOYING ANIMATED SPINNER VIEW */
             <div className="space-y-6 py-6 text-center animate-in fade-in duration-200">
               <div className="w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center mx-auto text-emerald-500 relative">

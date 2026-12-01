@@ -5,7 +5,7 @@
 [![Architecture](https://img.shields.io/badge/Arch-x86__64%20%7C%20aarch64-8957e5?style=flat-square)](https://github.com/xuspanel/NexusControl)
 [![Memory Footprint](https://img.shields.io/badge/Memory%20Footprint-~35MB%20RAM-emerald?style=flat-square)](https://github.com/xuspanel/NexusControl)
 [![WireGuard](https://img.shields.io/badge/VPN-Zero%20Trust%20WireGuard-88171a?style=flat-square&logo=wireguard)](https://www.wireguard.com/)
-[![Tests](https://img.shields.io/badge/Test%20Suites-20%20Passed%20%7C%20250%20Tests-success?style=flat-square)](https://github.com/xuspanel/NexusControl)
+[![Tests](https://img.shields.io/badge/Test%20Suites-20%20Passed%20%7C%20261%20Tests-success?style=flat-square)](https://github.com/xuspanel/NexusControl)
 
 **NexusControl** is an ultra-lightweight, zero-bloat, enterprise-grade Linux VPS control plane, monitoring platform, and operations engine. Built directly on native Linux kernel primitives and modern Node.js v22 APIs, NexusControl delivers real-time host telemetry, zero-trust WireGuard mesh VPN management, fine-grained access control (FGAC), Docker socket orchestration, atomic Nginx virtual host management, cryptographic audit logging, streaming disaster recovery, and in-browser root terminals with tmux-style session persistence.
 
@@ -185,11 +185,12 @@ NexusControl turns your Linux VPS into a zero-dependency PaaS deployment engine 
 - **Native mysqldump Streaming:** Direct chunked streaming of full, schema-only, or data-only dumps directly to browser downloads without temporary disk writes.
 - **Monaco SQL Terminal & Global Search:** Interactive Monaco query runner with MySQL syntax highlighting, query benchmarks, and full-database cross-table text search.
 
-### 🌐 Web Apps Hub (1-Click Marketplace Installer)
+### 🌐 Web Apps Hub (1-Click Marketplace Installer — v1.15.3)
 NexusControl serves as an autonomous master orchestrator tying together Docker, Nginx, and host databases:
 - **Zero-Config App Deployment:** Instantly deploy popular open-source software including **WordPress**, **Ghost**, **Uptime Kuma**, **Nextcloud**, **n8n**, and **Vaultwarden** with a single click.
-- **Automated Database & Port Provisioning:** Dynamically provisions isolated MySQL or PostgreSQL databases, creates dedicated database users with least-privilege grants, and allocates free TCP ports via intelligent port inspection.
-- **Reverse Proxy & Domain Wiring:** Automatically writes and validates Nginx virtual host configurations with WebSocket and SSE support, reloading Nginx without interrupting existing production workloads.
+- **Docker-to-Host DB Bridge Provisioner (UFW & firewalld):** Dynamically resolves the Docker bridge gateway IP, ensures OS-agnostic `docker0` firewall rules across Ubuntu (UFW) and AlmaLinux/RHEL (firewalld) without exposing DB ports publicly, auto-configures MariaDB bridge binding behind active firewalls, and verifies live TCP readiness before launching containers.
+- **Post-Deploy Readiness Monitor & Live Log Viewer:** Tracks container startup (`booting` → `running` / `unhealthy`) via native HTTP readiness probes to prevent premature `502 Bad Gateway` clicks, purges failed/zombie containers on rollback, and provides an in-app dark terminal container log viewer (`GET /api/apps/:id/logs`).
+- **App-Grade Nginx Proxy Profiles:** Generates reverse proxy virtual hosts with 300s read/send timeouts, disabled request buffering (`proxy_request_buffering off;`), WebSocket support, and `512M` (`10G` for Nextcloud) upload limits preserved across SSL toggles.
 - **Integrated Runtime Telemetry & Lifecycle Management:** Tracks live container uptime, CPU %, and memory usage directly on the dashboard with strict teardown gates that safely clean up containers, vHosts, and databases upon uninstallation.
 
 ---

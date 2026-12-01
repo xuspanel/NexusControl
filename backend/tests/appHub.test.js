@@ -147,6 +147,7 @@ describe('Web Apps Hub (1-Click Installer) Test Suite', () => {
         targetFile: `/etc/nginx/conf.d/nexus_vhost_${domain}.conf`
       });
       jest.spyOn(portInspector, 'findNextAvailablePort').mockResolvedValue(9123);
+      jest.spyOn(appHubEngine, 'monitorAppReadiness').mockResolvedValue({ status: 'running' });
       const execSpy = jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
         const callback = typeof opts === 'function' ? opts : cb;
         callback(null, 'abcdef1234567890abcdef1234567890\n', '');
@@ -161,13 +162,16 @@ describe('Web Apps Hub (1-Click Installer) Test Suite', () => {
       });
 
       expect(result.success).toBe(true);
+      expect(result.status).toBe('booting');
       expect(result.domain).toBe(domain);
       expect(result.url).toBe(`http://${domain}`);
       expect(result.ssl).toBeNull();
       expect(createVhostSpy).toHaveBeenCalledTimes(1);
       expect(createVhostSpy).toHaveBeenCalledWith(domain, expect.objectContaining({
         type: 'proxy',
-        target: 'http://127.0.0.1:9123'
+        target: 'http://127.0.0.1:9123',
+        clientMaxBodySize: '512M',
+        proxyReadTimeout: '300s'
       }));
       expect(execSpy).toHaveBeenCalledWith('docker', expect.arrayContaining(['run', '-d']), expect.any(Object), expect.any(Function));
       expect(sslStatusSpy).not.toHaveBeenCalled();
@@ -185,6 +189,7 @@ describe('Web Apps Hub (1-Click Installer) Test Suite', () => {
         return { success: true, domain };
       });
       jest.spyOn(portInspector, 'findNextAvailablePort').mockResolvedValue(9124);
+      jest.spyOn(appHubEngine, 'monitorAppReadiness').mockResolvedValue({ status: 'running' });
       jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
         const callback = typeof opts === 'function' ? opts : cb;
         callOrder.push('dockerRun');
@@ -209,16 +214,26 @@ describe('Web Apps Hub (1-Click Installer) Test Suite', () => {
       expect(callOrder).toEqual(['dockerRun', 'createVHost', 'provisionCert']);
     });
 
-    test('Rollback safety: if Docker fails before vHost creation, rollback surfaces true Docker error without throwing vHost not-found', async () => {
+    test('Rollback safety: if Docker fails before vHost creation, rollback cleans zombie container via docker rm -f and surfaces true error', async () => {
       const domain = 'rollback-test-v1152.example.com';
       createdDomains.push(domain);
+      const dockerCalls = [];
 
       jest.spyOn(vhostEngine, 'findVHostFile').mockReturnValue(null);
       const deleteVhostSpy = jest.spyOn(vhostEngine, 'deleteVHost');
       jest.spyOn(portInspector, 'findNextAvailablePort').mockResolvedValue(9125);
       jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
         const callback = typeof opts === 'function' ? opts : cb;
-        callback(new Error('Docker daemon image pull timeout'));
+        if (cmd === 'docker') {
+          dockerCalls.push(args);
+          if (args[0] === 'run') {
+            return callback(new Error('Docker daemon image pull timeout'));
+          }
+          if (args[0] === 'rm') {
+            return callback(null, '', '');
+          }
+        }
+        callback(null, '', '');
       });
 
       await expect(appHubEngine.installApp({
@@ -229,6 +244,8 @@ describe('Web Apps Hub (1-Click Installer) Test Suite', () => {
 
       // vHost was never created, so deleteVHost should never have been called
       expect(deleteVhostSpy).not.toHaveBeenCalled();
+      // Zombie container cleanup MUST run docker rm -f <containerName>
+      expect(dockerCalls.some((a) => a[0] === 'rm' && a[1] === '-f' && a[2].startsWith('nexus_app_uptime-kuma_'))).toBe(true);
       // App data dir created in Step 3 should have been cleaned up by rollback
       expect(fs.existsSync(path.join(appHubEngine.APPDATA_BASE_DIR, domain))).toBe(false);
     });
@@ -273,6 +290,212 @@ describe('Web Apps Hub (1-Click Installer) Test Suite', () => {
       } finally {
         if (fs.existsSync(customConfPath)) fs.unlinkSync(customConfPath);
       }
+    });
+  });
+
+  describe('Production Hardening Suite (v1.15.3)', () => {
+    const cleanupIds = [];
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+      for (const id of cleanupIds.splice(0)) {
+        appHubEngine.cancelAppReadinessMonitor(id);
+        try {
+          dbModule.db.prepare('DELETE FROM installed_apps WHERE id = ?').run(id);
+        } catch (_) {}
+      }
+    });
+
+    test('ensureDockerHostDbConnectivity configures UFW docker0 rule and passes TCP readiness probe', async () => {
+      const ufwCalls = [];
+      jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
+        const callback = typeof opts === 'function' ? opts : cb;
+        if (cmd === 'docker' && args[0] === 'network') {
+          return callback(null, '172.18.0.1 172.18.0.0/16\n', '');
+        }
+        if (cmd === 'ufw' && args[0] === 'status') {
+          return callback(null, 'Status: active\nTo Action From\n22/tcp ALLOW Anywhere\n', '');
+        }
+        if (cmd === 'ufw' && args[0] === 'allow') {
+          ufwCalls.push(args);
+          return callback(null, 'Rule added\n', '');
+        }
+        if (cmd === 'ss') {
+          return callback(null, 'LISTEN 0 80 0.0.0.0:3306 0.0.0.0:*\n', '');
+        }
+        return callback(new Error(`Unexpected command ${cmd}`));
+      });
+
+      const probeSpy = jest.spyOn(appHubEngine, 'probeTcpPort').mockResolvedValue(true);
+
+      const res = await appHubEngine.ensureDockerHostDbConnectivity('mysql');
+      expect(res.ok).toBe(true);
+      expect(res.gatewayIp).toBe('172.18.0.1');
+      expect(res.port).toBe(3306);
+      expect(res.firewall.firewall).toBe('ufw');
+      expect(res.firewall.ruleAdded).toBe(true);
+      expect(ufwCalls).toContainEqual(['allow', 'in', 'on', 'docker0', 'to', 'any', 'port', '3306', 'proto', 'tcp']);
+      expect(probeSpy).toHaveBeenCalledWith('172.18.0.1', 3306, 3000);
+    });
+
+    test('ensureDockerHostDbConnectivity fails fast when TCP readiness probe fails', async () => {
+      jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
+        const callback = typeof opts === 'function' ? opts : cb;
+        if (cmd === 'docker' && args[0] === 'network') {
+          return callback(null, '172.17.0.1 172.17.0.0/16\n', '');
+        }
+        if (cmd === 'ufw') {
+          return callback(null, 'Status: inactive\n', '');
+        }
+        if (cmd === 'firewall-cmd') {
+          return callback(new Error('not installed'));
+        }
+        if (cmd === 'ss') {
+          return callback(null, 'LISTEN 0 80 0.0.0.0:3306 0.0.0.0:*\n', '');
+        }
+        return callback(null, '', '');
+      });
+
+      jest.spyOn(appHubEngine, 'probeTcpPort').mockResolvedValue(false);
+
+      await expect(appHubEngine.ensureDockerHostDbConnectivity('mysql'))
+        .rejects.toThrow('Database (mysql) is not reachable on Docker bridge 172.17.0.1:3306');
+    });
+
+    test('monitorAppReadiness transitions booting -> running on HTTP 302/200', async () => {
+      const appId = `app_ready_${Date.now()}`;
+      cleanupIds.push(appId);
+      const now = Date.now();
+
+      dbModule.db.prepare(`
+        INSERT INTO installed_apps (
+          id, app_id, app_name, domain, container_id, container_name,
+          host_port, internal_port, db_type, status, created_at, updated_at
+        ) VALUES (?, 'nextcloud', 'Nextcloud', 'nc-ready.example.com', 'cid123', 'nexus_app_nc_1', 9130, 80, 'mysql', 'booting', ?, ?)
+      `).run(appId, now, now);
+
+      jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
+        const callback = typeof opts === 'function' ? opts : cb;
+        if (cmd === 'docker' && args[0] === 'inspect') {
+          return callback(null, 'running\n', '');
+        }
+        return callback(null, '', '');
+      });
+
+      let attempt = 0;
+      jest.spyOn(appHubEngine, 'probeHttpReadiness').mockImplementation(async () => {
+        attempt++;
+        if (attempt === 1) return { ready: false, error: 'ECONNREFUSED' };
+        return { ready: true, statusCode: 302 };
+      });
+
+      const outcome = await appHubEngine.monitorAppReadiness(appId, 'nexus_app_nc_1', 9130, {
+        pollIntervalMs: 10,
+        maxDurationMs: 2000
+      });
+
+      expect(outcome.status).toBe('running');
+      expect(outcome.statusCode).toBe(302);
+      const row = dbModule.db.prepare('SELECT status, health_detail FROM installed_apps WHERE id = ?').get(appId);
+      expect(row.status).toBe('running');
+      expect(row.health_detail).toBeNull();
+    });
+
+    test('monitorAppReadiness transitions booting -> unhealthy on container exit and stores container logs', async () => {
+      const appId = `app_crash_${Date.now()}`;
+      cleanupIds.push(appId);
+      const now = Date.now();
+
+      dbModule.db.prepare(`
+        INSERT INTO installed_apps (
+          id, app_id, app_name, domain, container_id, container_name,
+          host_port, internal_port, db_type, status, created_at, updated_at
+        ) VALUES (?, 'nextcloud', 'Nextcloud', 'nc-crash.example.com', 'cid999', 'nexus_app_nc_crash', 9131, 80, 'mysql', 'booting', ?, ?)
+      `).run(appId, now, now);
+
+      jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
+        const callback = typeof opts === 'function' ? opts : cb;
+        if (cmd === 'docker' && args[0] === 'inspect') {
+          return callback(null, 'exited\n', '');
+        }
+        if (cmd === 'docker' && args[0] === 'logs') {
+          return callback(null, '', 'ERROR: Can not connect to MySQL server on 172.17.0.1\n');
+        }
+        return callback(null, '', '');
+      });
+
+      const outcome = await appHubEngine.monitorAppReadiness(appId, 'nexus_app_nc_crash', 9131, {
+        pollIntervalMs: 10,
+        maxDurationMs: 2000
+      });
+
+      expect(outcome.status).toBe('unhealthy');
+      expect(outcome.logs).toContain('Can not connect to MySQL server');
+
+      const row = dbModule.db.prepare('SELECT status, health_detail, last_error FROM installed_apps WHERE id = ?').get(appId);
+      expect(row.status).toBe('unhealthy');
+      expect(row.health_detail).toContain('Container exited during initialization');
+      expect(row.last_error).toContain('Can not connect to MySQL server');
+    });
+
+    test('vhostEngine.renderVHostTemplate renders app-grade proxy timeouts and 10G upload size for Nextcloud', () => {
+      const ncConf = vhostEngine.renderVHostTemplate('cloud.example.com', {
+        type: 'proxy',
+        target: 'http://127.0.0.1:9100',
+        appTemplate: 'nextcloud'
+      });
+
+      expect(ncConf).toContain('client_max_body_size 10G;');
+      expect(ncConf).toContain('proxy_connect_timeout 60s;');
+      expect(ncConf).toContain('proxy_send_timeout 300s;');
+      expect(ncConf).toContain('proxy_read_timeout 300s;');
+      expect(ncConf).toContain('proxy_request_buffering off;');
+      expect(ncConf).toContain('proxy_http_version 1.1;');
+      expect(ncConf).toContain('proxy_set_header Upgrade $http_upgrade;');
+      expect(ncConf).toContain('proxy_set_header Connection "upgrade";');
+
+      const wpConf = vhostEngine.renderVHostTemplate('blog.example.com', {
+        type: 'proxy',
+        target: 'http://127.0.0.1:9101',
+        appTemplate: 'wordpress'
+      });
+      expect(wpConf).toContain('client_max_body_size 512M;');
+      expect(wpConf).toContain('proxy_read_timeout 300s;');
+    });
+
+    test('GET /api/apps/:id/logs returns container logs and 404 for unknown app', async () => {
+      const appId = `app_logs_${Date.now()}`;
+      cleanupIds.push(appId);
+      const now = Date.now();
+
+      dbModule.db.prepare(`
+        INSERT INTO installed_apps (
+          id, app_id, app_name, domain, container_id, container_name,
+          host_port, internal_port, db_type, status, created_at, updated_at
+        ) VALUES (?, 'uptime-kuma', 'Uptime Kuma', 'kuma-logs.example.com', 'cid555', 'nexus_app_kuma_logs', 9132, 3001, 'none', 'running', ?, ?)
+      `).run(appId, now, now);
+
+      jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
+        const callback = typeof opts === 'function' ? opts : cb;
+        if (cmd === 'docker' && args[0] === 'logs') {
+          return callback(null, 'Welcome to Uptime Kuma\nListening on port 3001\n', '');
+        }
+        return callback(null, '', '');
+      });
+
+      const okRes = await request(app)
+        .get(`/api/apps/${appId}/logs?tail=50`)
+        .set(authHeader);
+
+      expect(okRes.status).toBe(200);
+      expect(okRes.body.logs).toContain('Listening on port 3001');
+      expect(okRes.body.domain).toBe('kuma-logs.example.com');
+
+      const notFoundRes = await request(app)
+        .get('/api/apps/nonexistent-app-id-xyz/logs')
+        .set(authHeader);
+
+      expect(notFoundRes.status).toBe(404);
     });
   });
 });

@@ -5,6 +5,13 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.15.1] - 2026-12-01
+
+### Fixed
+- **Mobile File Manager Navigation (`FileTopBar.jsx`):** Refactored the File Manager top bar into a mobile-first two-row responsive layout (`< md`) so the **Path Breadcrumb & Quick Path Bar** renders as a dedicated full-width row directly beneath compact top navigation controls instead of collapsing to zero width on mobile viewports, while preserving the unified inline layout on desktop (`md:flex-1`).
+- **Auto-Scrolling Swipeable Breadcrumbs:** Added `.no-scrollbar` CSS utilities (`index.css`) and a `useEffect` + `breadcrumbScrollRef` auto-scroller (`scrollLeft = scrollWidth`) so long paths stay on one horizontally swipeable line and automatically scroll to the rightmost active directory on navigation.
+- **Tap-to-Edit Quick Path Access & Mobile Autocomplete (`FileTopBar.jsx`, `PathAutocomplete.jsx`):** Added a visible `Edit3` quick-jump button on the right edge of the breadcrumb bar, a full-width Quick Path form with a dedicated **"Go"** submit button (`enterKeyHint="go"`), and viewport-safe autocomplete dropdown sizing (`w-full max-h-60 overflow-y-auto`) so suggestions never clip on narrow phone screens.
+
 ## [v1.15.0] - 2026-12-01
 
 ### Added

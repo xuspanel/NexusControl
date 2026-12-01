@@ -17,7 +17,8 @@ import {
   FileSearch,
   FolderTree,
   FolderInput,
-  Keyboard
+  Keyboard,
+  Edit3
 } from 'lucide-react';
 import PathAutocomplete from './PathAutocomplete';
 
@@ -56,6 +57,7 @@ export default function FileTopBar({
   const [manualPath, setManualPath] = useState(currentPath);
   const [breadcrumbDropTarget, setBreadcrumbDropTarget] = useState(null);
   const editContainerRef = useRef(null);
+  const breadcrumbScrollRef = useRef(null);
 
   const handleBreadcrumbDragOver = (e, targetPath) => {
     if (targetPath === currentPath) return; // Disallow drop on current folder
@@ -96,6 +98,13 @@ export default function FileTopBar({
     setManualPath(currentPath);
   }, [currentPath]);
 
+  // Auto-scroll breadcrumb strip to rightmost (active) directory on path change
+  useEffect(() => {
+    if (!isEditingPath && breadcrumbScrollRef.current) {
+      breadcrumbScrollRef.current.scrollLeft = breadcrumbScrollRef.current.scrollWidth;
+    }
+  }, [currentPath, isEditingPath]);
+
   // Click outside to cancel editing
   useEffect(() => {
     if (!isEditingPath) return;
@@ -107,6 +116,23 @@ export default function FileTopBar({
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isEditingPath]);
+
+  const handleOpenPathEditor = () => {
+    setManualPath(currentPath);
+    setIsEditingPath(true);
+  };
+
+  const handleQuickPathSubmit = (e) => {
+    if (e) e.preventDefault();
+    const target = manualPath.trim();
+    if (!target) return;
+    setIsEditingPath(false);
+    if (onNavigatePath) {
+      onNavigatePath(target);
+    } else {
+      onNavigate(target);
+    }
+  };
 
   const handleBreadcrumbClick = (index, segments) => {
     if (index === -1) {
@@ -121,27 +147,27 @@ export default function FileTopBar({
 
   return (
     <header className="bg-white/95 dark:bg-zinc-950/90 border-b border-zinc-200 dark:border-zinc-800/80 px-2.5 sm:px-4 py-2 sm:py-2.5 flex flex-col gap-2 select-none relative z-30">
-      {/* Top Bar: Navigation & Quick Actions */}
-      <div className="flex items-center justify-between gap-2">
-        {/* Mobile Hamburger Drawer Trigger */}
-        <button
-          type="button"
-          onClick={onToggleSidebar}
-          className="md:hidden p-2 min-w-[44px] min-h-[44px] flex items-center justify-center bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900/90 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 rounded-lg shrink-0 transition-colors active:scale-95"
-          title="Open Navigation Menu"
-          aria-label="Open Navigation Menu"
-        >
-          <Menu className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-        </button>
+      {/* Top Bar: Two-Row Responsive Layout on Mobile (< md), Unified Inline Row on Desktop (>= md) */}
+      <div className="flex flex-wrap md:flex-nowrap items-center justify-between gap-2">
+        {/* Left: Mobile Hamburger + Back/Forward/Up Controls */}
+        <div className="flex items-center gap-1.5 shrink-0 order-1">
+          {/* Mobile Hamburger Drawer Trigger */}
+          <button
+            type="button"
+            onClick={onToggleSidebar}
+            className="md:hidden p-1.5 min-w-[38px] min-h-[38px] flex items-center justify-center bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900/90 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 rounded-lg shrink-0 transition-colors active:scale-95"
+            title="Open Navigation Menu"
+            aria-label="Open Navigation Menu"
+          >
+            <Menu className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+          </button>
 
-        {/* Navigation Controls & Breadcrumbs */}
-        <div className="flex items-center gap-1.5 flex-1 min-w-0">
           <div className="flex items-center bg-zinc-100 dark:bg-zinc-900/80 rounded-md border border-zinc-200 dark:border-zinc-800 p-0.5 text-zinc-500 dark:text-zinc-400 shrink-0">
             <button
               onClick={onGoBack}
               disabled={!canGoBack}
               title="Back"
-              className="p-2 sm:p-1.5 min-w-[36px] min-h-[36px] flex items-center justify-center hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-800/60 rounded disabled:opacity-30 disabled:hover:bg-transparent"
+              className="p-1.5 min-w-[32px] min-h-[32px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-800/60 rounded disabled:opacity-30 disabled:hover:bg-transparent"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
@@ -149,7 +175,7 @@ export default function FileTopBar({
               onClick={onGoForward}
               disabled={!canGoForward}
               title="Forward"
-              className="p-2 sm:p-1.5 min-w-[36px] min-h-[36px] flex items-center justify-center hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-800/60 rounded disabled:opacity-30 disabled:hover:bg-transparent"
+              className="p-1.5 min-w-[32px] min-h-[32px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-800/60 rounded disabled:opacity-30 disabled:hover:bg-transparent"
             >
               <ArrowRight className="w-4 h-4" />
             </button>
@@ -157,64 +183,75 @@ export default function FileTopBar({
               onClick={onGoUp}
               disabled={currentPath === '/'}
               title="Parent Directory"
-              className="p-2 sm:p-1.5 min-w-[36px] min-h-[36px] flex items-center justify-center hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-800/60 rounded disabled:opacity-30 disabled:hover:bg-transparent"
+              className="p-1.5 min-w-[32px] min-h-[32px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-800/60 rounded disabled:opacity-30 disabled:hover:bg-transparent"
             >
               <ArrowUp className="w-4 h-4" />
             </button>
           </div>
+        </div>
 
-          {/* Breadcrumbs / Path Input */}
-          <div
-            ref={editContainerRef}
-            className={`flex-1 min-w-0 bg-zinc-100/90 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800 rounded-md ${
-              isEditingPath ? 'p-1 relative z-30' : 'px-2.5 sm:px-3 py-1.5 overflow-hidden'
-            } flex items-center font-mono text-xs text-zinc-800 dark:text-zinc-300 min-h-[40px]`}
-          >
-            {isEditingPath ? (
-              <div className="flex-1 flex items-center gap-1.5 w-full">
-                <PathAutocomplete
-                  value={manualPath}
-                  onChange={setManualPath}
-                  token={token}
-                  includeFiles={true}
-                  autoFocus
-                  placeholder="Type directory or file path..."
-                  className="flex-1"
-                  onNavigate={(navPath, isDir) => {
-                    setIsEditingPath(false);
-                    if (onNavigatePath) {
-                      onNavigatePath(navPath, isDir);
-                    } else {
-                      onNavigate(navPath);
-                    }
-                  }}
-                  onCancel={() => setIsEditingPath(false)}
-                />
-                <button
-                  type="button"
-                  onClick={() => setIsEditingPath(false)}
-                  className="p-1.5 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800 rounded transition-colors shrink-0"
-                  title="Close (Esc)"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ) : (
-              <div
-                onClick={(e) => {
-                  if (e.target === e.currentTarget) {
-                    setManualPath(currentPath);
-                    setIsEditingPath(true);
+        {/* Dedicated Full-Width Breadcrumb & Quick Path Bar on Mobile (< md) / Inline on Desktop (md:flex-1) */}
+        <div
+          ref={editContainerRef}
+          className={`w-full md:w-auto md:flex-1 min-w-0 order-3 md:order-2 bg-zinc-100/90 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800 rounded-md ${
+            isEditingPath ? 'p-1 relative z-40 overflow-visible' : 'pl-2.5 sm:pl-3 pr-1 py-1 overflow-hidden'
+          } flex items-center gap-1 font-mono text-xs text-zinc-800 dark:text-zinc-300 min-h-[40px]`}
+        >
+          {isEditingPath ? (
+            <form
+              onSubmit={handleQuickPathSubmit}
+              className="flex-1 flex items-center gap-1.5 w-full min-w-0"
+            >
+              <PathAutocomplete
+                value={manualPath}
+                onChange={setManualPath}
+                token={token}
+                includeFiles={true}
+                autoFocus
+                placeholder="Type directory or file path..."
+                className="flex-1 min-w-0"
+                onNavigate={(navPath, isDir) => {
+                  setIsEditingPath(false);
+                  if (onNavigatePath) {
+                    onNavigatePath(navPath, isDir);
+                  } else {
+                    onNavigate(navPath);
                   }
                 }}
-                onDoubleClick={() => {
-                  setManualPath(currentPath);
-                  setIsEditingPath(true);
+                onCancel={() => setIsEditingPath(false)}
+              />
+              <button
+                type="submit"
+                className="px-2.5 py-1.5 min-h-[34px] bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-sans font-semibold text-xs rounded-md transition-colors shrink-0 shadow-sm"
+                title="Go to path"
+              >
+                Go
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsEditingPath(false)}
+                className="p-1.5 min-w-[32px] min-h-[34px] flex items-center justify-center text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800 rounded-md transition-colors shrink-0"
+                title="Close (Esc)"
+                aria-label="Cancel path edit"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </form>
+          ) : (
+            <>
+              <div
+                ref={breadcrumbScrollRef}
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) {
+                    handleOpenPathEditor();
+                  }
                 }}
-                className="flex items-center gap-1 overflow-x-auto whitespace-nowrap no-scrollbar touch-pan-x cursor-text w-full py-0.5"
-                title="Click or double-click to edit path"
+                onDoubleClick={handleOpenPathEditor}
+                className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto whitespace-nowrap no-scrollbar touch-pan-x cursor-text py-0.5"
+                title="Click empty space or edit icon to type path"
               >
                 <button
+                  type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     handleBreadcrumbClick(-1, []);
@@ -222,7 +259,7 @@ export default function FileTopBar({
                   onDragOver={(e) => handleBreadcrumbDragOver(e, '/')}
                   onDragLeave={(e) => handleBreadcrumbDragLeave(e, '/')}
                   onDrop={(e) => handleBreadcrumbDrop(e, '/')}
-                  className={`hover:text-emerald-600 dark:hover:text-emerald-400 px-1 py-0.5 rounded transition-colors ${
+                  className={`hover:text-emerald-600 dark:hover:text-emerald-400 px-1.5 py-1 rounded transition-colors shrink-0 ${
                     breadcrumbDropTarget === '/'
                       ? 'ring-2 ring-emerald-500 bg-emerald-500/20 text-emerald-600 font-bold'
                       : 'text-zinc-500 dark:text-zinc-400 hover:underline'
@@ -234,8 +271,9 @@ export default function FileTopBar({
                   const segmentPath = '/' + pathSegments.slice(0, idx + 1).join('/');
                   return (
                     <React.Fragment key={idx}>
-                      <span className="text-zinc-400 dark:text-zinc-600">/</span>
+                      <span className="text-zinc-400 dark:text-zinc-600 shrink-0">/</span>
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           handleBreadcrumbClick(idx, pathSegments);
@@ -243,7 +281,7 @@ export default function FileTopBar({
                         onDragOver={(e) => handleBreadcrumbDragOver(e, segmentPath)}
                         onDragLeave={(e) => handleBreadcrumbDragLeave(e, segmentPath)}
                         onDrop={(e) => handleBreadcrumbDrop(e, segmentPath)}
-                        className={`hover:text-emerald-600 dark:hover:text-emerald-400 px-1 py-0.5 rounded transition-colors ${
+                        className={`hover:text-emerald-600 dark:hover:text-emerald-400 px-1.5 py-1 rounded transition-colors shrink-0 ${
                           breadcrumbDropTarget === segmentPath
                             ? 'ring-2 ring-emerald-500 bg-emerald-500/20 text-emerald-600 font-bold'
                             : idx === pathSegments.length - 1
@@ -257,21 +295,36 @@ export default function FileTopBar({
                   );
                 })}
               </div>
-            )}
-          </div>
+
+              {/* Visible Tap-to-Edit Quick Path Trigger */}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleOpenPathEditor();
+                }}
+                className="p-1.5 min-w-[32px] min-h-[32px] flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-zinc-200/80 dark:hover:bg-zinc-800 rounded transition-colors shrink-0 border-l border-zinc-200/80 dark:border-zinc-800/80 ml-0.5"
+                title="Quick Path Jump / Edit Path"
+                aria-label="Edit path"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
         </div>
 
-        {/* Action Buttons */}
-        <div className="flex items-center gap-1 shrink-0">
+        {/* Right: Action Buttons */}
+        <div className="flex items-center gap-1 shrink-0 order-2 md:order-3">
           {/* Copy To Action Button (visible when selectedCount > 0) */}
           {selectedCount > 0 && (
             <button
               onClick={onCopyTo}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-medium rounded-md text-xs shadow-sm transition-colors animate-in fade-in zoom-in-95 duration-100"
+              className="flex items-center gap-1 px-2 sm:px-2.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-medium rounded-md text-xs shadow-sm transition-colors animate-in fade-in zoom-in-95 duration-100"
               title={`Copy ${selectedCount} selected item${selectedCount > 1 ? 's' : ''} to destination`}
             >
               <FolderInput className="w-3.5 h-3.5" />
-              <span>Copy To ({selectedCount})</span>
+              <span className="hidden sm:inline">Copy To</span>
+              <span>({selectedCount})</span>
             </button>
           )}
 
@@ -307,7 +360,7 @@ export default function FileTopBar({
           <button
             onClick={onToggleHidden}
             title={showHidden ? 'Hide hidden files' : 'Show hidden files'}
-            className={`p-2 sm:p-1.5 min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded-md border text-xs transition-colors ${
+            className={`p-1.5 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded-md border text-xs transition-colors ${
               showHidden
                 ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
                 : 'bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
@@ -321,7 +374,7 @@ export default function FileTopBar({
             <button
               onClick={() => onChangeViewMode('list')}
               title="List View"
-              className={`p-1.5 sm:p-1 min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded ${
+              className={`p-1.5 sm:p-1 min-w-[32px] min-h-[32px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded ${
                 viewMode === 'list'
                   ? 'bg-white dark:bg-zinc-800 text-emerald-600 dark:text-emerald-400 shadow-sm'
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
@@ -332,7 +385,7 @@ export default function FileTopBar({
             <button
               onClick={() => onChangeViewMode('grid')}
               title="Grid View"
-              className={`p-1.5 sm:p-1 min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded ${
+              className={`p-1.5 sm:p-1 min-w-[32px] min-h-[32px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded ${
                 viewMode === 'grid'
                   ? 'bg-white dark:bg-zinc-800 text-emerald-600 dark:text-emerald-400 shadow-sm'
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
@@ -347,7 +400,7 @@ export default function FileTopBar({
             onClick={onRefresh}
             title="Refresh"
             disabled={isLoading}
-            className="p-2 sm:p-1.5 min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 flex items-center justify-center bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 rounded-md transition-colors disabled:opacity-50"
+            className="p-1.5 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 rounded-md transition-colors disabled:opacity-50"
           >
             <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin text-emerald-600 dark:text-emerald-400' : ''}`} />
           </button>

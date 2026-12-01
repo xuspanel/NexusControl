@@ -157,7 +157,7 @@ export default function PathAutocomplete({
   };
 
   return (
-    <div ref={containerRef} className={`relative w-full ${className}`}>
+    <div ref={containerRef} className={`relative w-full min-w-0 ${className}`}>
       <div className="relative flex items-center">
         {includeFiles ? (
           <FolderTree className="absolute left-3 w-4 h-4 text-zinc-400 dark:text-zinc-500 pointer-events-none" />
@@ -176,18 +176,22 @@ export default function PathAutocomplete({
           placeholder={placeholder}
           disabled={disabled}
           autoFocus={autoFocus}
-          className="w-full pl-9 pr-9 py-2 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500 transition-colors"
+          enterKeyHint={onNavigate ? 'go' : 'done'}
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          className="w-full pl-9 pr-9 py-2 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/50 focus:border-emerald-500 transition-colors"
         />
         {isLoading && (
           <div className="absolute right-3">
-            <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin" />
+            <Loader2 className="w-3.5 h-3.5 text-emerald-500 animate-spin" />
           </div>
         )}
       </div>
 
       {/* Floating Suggestions Dropdown */}
       {isOpen && suggestions.length > 0 && (
-        <ul className="absolute z-50 left-0 right-0 mt-1 max-h-56 overflow-y-auto rounded-lg shadow-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 py-1 font-mono text-xs divide-y divide-zinc-100 dark:divide-zinc-800/40">
+        <ul className="absolute z-50 left-0 right-0 w-full mt-1 max-h-60 overflow-y-auto rounded-lg shadow-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 py-1 font-mono text-xs divide-y divide-zinc-100 dark:divide-zinc-800/40">
           {suggestions.map((item, idx) => {
             const isHighlighted = idx === selectedIndex;
             const pathStr = getItemPath(item);

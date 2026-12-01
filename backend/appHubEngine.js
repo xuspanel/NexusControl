@@ -1,10 +1,20 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { execFile } = require('node:child_process');
-const util = require('node:util');
+const childProcess = require('node:child_process');
 
-const execFileAsync = util.promisify(execFile);
+function execFileAsync(cmd, args, opts = {}) {
+  return new Promise((resolve, reject) => {
+    childProcess.execFile(cmd, args, opts, (err, stdout, stderr) => {
+      if (err) {
+        if (stdout !== undefined && err.stdout === undefined) err.stdout = stdout;
+        if (stderr !== undefined && err.stderr === undefined) err.stderr = stderr;
+        return reject(err);
+      }
+      resolve({ stdout: stdout || '', stderr: stderr || '' });
+    });
+  });
+}
 
 const dbModule = require('./db');
 const dockerEngine = require('./dockerEngine');
@@ -298,8 +308,19 @@ async function installApp({
     throw new Error(`Domain "${cleanDomain}" is already used by installed app "${existingApp.app_name}".`);
   }
 
-  // Guard against collision in existing vHosts
-  const existingVhost = vhostEngine.getVHostConfig(cleanDomain);
+  // Guard against collision in existing vHosts (non-throwing existence check)
+  let existingVhost = null;
+  if (typeof vhostEngine.findVHostFile === 'function') {
+    existingVhost = vhostEngine.findVHostFile(cleanDomain);
+  } else {
+    try {
+      existingVhost = vhostEngine.getVHostConfig(cleanDomain);
+    } catch (vhostLookupErr) {
+      if (!/does not exist/i.test(vhostLookupErr.message)) {
+        throw vhostLookupErr;
+      }
+    }
+  }
   if (existingVhost) {
     throw new Error(`Domain "${cleanDomain}" is already configured in Nginx virtual hosts.`);
   }
@@ -478,12 +499,19 @@ async function installApp({
 
     rollbackActions.push(async () => {
       try {
+        if (typeof vhostEngine.vhostExists === 'function' && !vhostEngine.vhostExists(cleanDomain)) {
+          return;
+        }
         await vhostEngine.deleteVHost(cleanDomain);
+      } catch (vhostDelErr) {
+        if (!/does not exist|not found/i.test(vhostDelErr.message || '')) {
+          console.warn(`[AppHub] Rollback vHost deletion warning for ${cleanDomain}:`, vhostDelErr.message);
+        }
+      }
+      try {
         await vhostEngine.reloadNginx();
       } catch (_) {}
     });
-
-    await vhostEngine.reloadNginx();
 
     // -------------------------------------------------------------
     // Step 6: State Tracking in SQLite
@@ -519,11 +547,18 @@ async function installApp({
       now
     );
 
+    rollbackActions.push(async () => {
+      try {
+        const delStmt = dbModule.db.prepare('DELETE FROM installed_apps WHERE id = ?');
+        delStmt.run(appIdRecord);
+      } catch (_) {}
+    });
+
     // -------------------------------------------------------------
     // Step 7: Auto-SSL Hook (Optional Let's Encrypt Provisioning)
     // -------------------------------------------------------------
     let sslResult = null;
-    if (enableSSL) {
+    if (Boolean(enableSSL)) {
       try {
         const certbotStatus = await sslEngine.checkCertbotStatus();
         if (certbotStatus.isInstalled) {
@@ -560,8 +595,8 @@ async function installApp({
   } catch (err) {
     console.error(`[AppHub] Installation of ${appId} for ${cleanDomain} failed:`, err.message);
 
-    // Execute rollback in reverse order
-    for (const action of rollbackActions.reverse()) {
+    // Execute rollback in reverse order — each step isolated so rollback never masks the root error
+    for (const action of [...rollbackActions].reverse()) {
       try {
         await action();
       } catch (rollbackErr) {
@@ -599,13 +634,16 @@ async function uninstallApp(idOrDomain) {
     errors.push(`Docker: ${err.message}`);
   }
 
-  // 2. Delete Nginx vHost and reload
+  // 2. Delete Nginx vHost and reload (ignore if already deleted)
   try {
-    await vhostEngine.deleteVHost(app.domain);
-    await vhostEngine.reloadNginx();
+    if (typeof vhostEngine.vhostExists !== 'function' || vhostEngine.vhostExists(app.domain)) {
+      await vhostEngine.deleteVHost(app.domain);
+    }
   } catch (err) {
-    console.warn(`[AppHub] Failed removing vhost for ${app.domain}:`, err.message);
-    errors.push(`Nginx: ${err.message}`);
+    if (!/does not exist|not found/i.test(err.message || '')) {
+      console.warn(`[AppHub] Failed removing vhost for ${app.domain}:`, err.message);
+      errors.push(`Nginx: ${err.message}`);
+    }
   }
 
   // 3. Drop Database and User

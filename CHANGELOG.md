@@ -5,6 +5,14 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.15.2] - 2026-12-01
+
+### Fixed
+- **Web Apps Hub Catch-22 Deployment Bug (`backend/appHubEngine.js`):** Fixed `installApp` calling `vhostEngine.getVHostConfig(cleanDomain)` without a non-throwing guard, which immediately threw `Virtual host for domain "<domain>" does not exist.` for every brand-new domain (even with `enableSSL: false`) while rejecting domains with manually pre-created vHosts as already existing.
+- **Resilient Nginx vHost Lookup (`backend/vhostEngine.js`):** Added non-throwing `findVHostFile(domain)` and `vhostExists(domain)` helpers that check canonical `nexus_vhost_<domain>.conf` / `.conf.disabled` paths and fall back to scanning `NGINX_CONF_DIR` by `# Domain:` header or discrete `server_name` token across `getVHostConfig`, `deleteVHost`, `toggleVHost`, `enableSsl`, and `disableSsl`.
+- **Idempotent Rollback & Error Preservation (`backend/appHubEngine.js`):** Isolated rollback cleanup steps (container, DB/user, data dir, vHost, SQLite record) with individual `try/catch` guards that ignore missing-resource errors so failed deployments always surface the original root error without masking it.
+- **Regression Tests (`backend/tests/appHub.test.js`):** Added 5 Jest regression tests covering `enableSSL: false`, `enableSSL: true` execution ordering, rollback safety when Docker fails prior to vHost creation, existing vHost collision rejection, and resilient `server_name` lookup.
+
 ## [v1.15.1] - 2026-12-01
 
 ### Fixed

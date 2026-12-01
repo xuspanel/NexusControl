@@ -49,11 +49,48 @@ export default function FileTopBar({
   isLoading,
   onToggleSidebar,
   selectedCount = 0,
-  onCopyTo
+  onCopyTo,
+  onMoveRequest
 }) {
   const [isEditingPath, setIsEditingPath] = useState(false);
   const [manualPath, setManualPath] = useState(currentPath);
+  const [breadcrumbDropTarget, setBreadcrumbDropTarget] = useState(null);
   const editContainerRef = useRef(null);
+
+  const handleBreadcrumbDragOver = (e, targetPath) => {
+    if (targetPath === currentPath) return; // Disallow drop on current folder
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (breadcrumbDropTarget !== targetPath) {
+      setBreadcrumbDropTarget(targetPath);
+    }
+  };
+
+  const handleBreadcrumbDragLeave = (e, targetPath) => {
+    if (breadcrumbDropTarget === targetPath) {
+      setBreadcrumbDropTarget(null);
+    }
+  };
+
+  const handleBreadcrumbDrop = (e, targetPath) => {
+    e.preventDefault();
+    setBreadcrumbDropTarget(null);
+    if (targetPath === currentPath) return;
+
+    try {
+      const data = JSON.parse(e.dataTransfer.getData('application/json'));
+      if (data && Array.isArray(data.sources) && data.sources.length > 0) {
+        const validSources = data.sources.filter(
+          (src) => src !== targetPath && !targetPath.startsWith(src + '/')
+        );
+        if (validSources.length > 0) {
+          onMoveRequest?.(validSources, targetPath);
+        }
+      }
+    } catch (err) {
+      console.warn('[Breadcrumb DND Drop error]', err);
+    }
+  };
 
   useEffect(() => {
     setManualPath(currentPath);
@@ -182,28 +219,43 @@ export default function FileTopBar({
                     e.stopPropagation();
                     handleBreadcrumbClick(-1, []);
                   }}
-                  className="hover:text-emerald-600 dark:hover:text-emerald-400 text-zinc-500 dark:text-zinc-400 hover:underline px-1 py-0.5 rounded"
+                  onDragOver={(e) => handleBreadcrumbDragOver(e, '/')}
+                  onDragLeave={(e) => handleBreadcrumbDragLeave(e, '/')}
+                  onDrop={(e) => handleBreadcrumbDrop(e, '/')}
+                  className={`hover:text-emerald-600 dark:hover:text-emerald-400 px-1 py-0.5 rounded transition-colors ${
+                    breadcrumbDropTarget === '/'
+                      ? 'ring-2 ring-emerald-500 bg-emerald-500/20 text-emerald-600 font-bold'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:underline'
+                  }`}
                 >
                   /
                 </button>
-                {pathSegments.map((segment, idx) => (
-                  <React.Fragment key={idx}>
-                    <span className="text-zinc-400 dark:text-zinc-600">/</span>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleBreadcrumbClick(idx, pathSegments);
-                      }}
-                      className={`hover:text-emerald-600 dark:hover:text-emerald-400 px-1 py-0.5 rounded transition-colors ${
-                        idx === pathSegments.length - 1
-                          ? 'text-zinc-900 dark:text-zinc-100 font-semibold'
-                          : 'text-zinc-600 dark:text-zinc-400'
-                      }`}
-                    >
-                      {segment}
-                    </button>
-                  </React.Fragment>
-                ))}
+                {pathSegments.map((segment, idx) => {
+                  const segmentPath = '/' + pathSegments.slice(0, idx + 1).join('/');
+                  return (
+                    <React.Fragment key={idx}>
+                      <span className="text-zinc-400 dark:text-zinc-600">/</span>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleBreadcrumbClick(idx, pathSegments);
+                        }}
+                        onDragOver={(e) => handleBreadcrumbDragOver(e, segmentPath)}
+                        onDragLeave={(e) => handleBreadcrumbDragLeave(e, segmentPath)}
+                        onDrop={(e) => handleBreadcrumbDrop(e, segmentPath)}
+                        className={`hover:text-emerald-600 dark:hover:text-emerald-400 px-1 py-0.5 rounded transition-colors ${
+                          breadcrumbDropTarget === segmentPath
+                            ? 'ring-2 ring-emerald-500 bg-emerald-500/20 text-emerald-600 font-bold'
+                            : idx === pathSegments.length - 1
+                            ? 'text-zinc-900 dark:text-zinc-100 font-semibold'
+                            : 'text-zinc-600 dark:text-zinc-400'
+                        }`}
+                      >
+                        {segment}
+                      </button>
+                    </React.Fragment>
+                  );
+                })}
               </div>
             )}
           </div>

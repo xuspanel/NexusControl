@@ -5,7 +5,7 @@
 [![Architecture](https://img.shields.io/badge/Arch-x86__64%20%7C%20aarch64-8957e5?style=flat-square)](https://github.com/xuspanel/NexusControl)
 [![Memory Footprint](https://img.shields.io/badge/Memory%20Footprint-~35MB%20RAM-emerald?style=flat-square)](https://github.com/xuspanel/NexusControl)
 [![WireGuard](https://img.shields.io/badge/VPN-Zero%20Trust%20WireGuard-88171a?style=flat-square&logo=wireguard)](https://www.wireguard.com/)
-[![Tests](https://img.shields.io/badge/Test%20Suites-20%20Passed%20%7C%20239%20Tests-success?style=flat-square)](https://github.com/xuspanel/NexusControl)
+[![Tests](https://img.shields.io/badge/Test%20Suites-20%20Passed%20%7C%20250%20Tests-success?style=flat-square)](https://github.com/xuspanel/NexusControl)
 
 **NexusControl** is an ultra-lightweight, zero-bloat, enterprise-grade Linux VPS control plane, monitoring platform, and operations engine. Built directly on native Linux kernel primitives and modern Node.js v22 APIs, NexusControl delivers real-time host telemetry, zero-trust WireGuard mesh VPN management, fine-grained access control (FGAC), Docker socket orchestration, atomic Nginx virtual host management, cryptographic audit logging, streaming disaster recovery, and in-browser root terminals with tmux-style session persistence.
 
@@ -124,6 +124,15 @@ NexusControl features a native Certbot & ACME orchestration engine (`backend/ssl
 - **Certificate Lifecycle Dashboard:** Real-time visibility into all domain certificates with status indicators (`Secured`, `Expiring Soon`, `Expired`, `HTTP Only`), days-remaining countdown bars, live asynchronous queue monitor, and auto-renewal timer daemon tracking (`certbot.timer`).
 - **Web Apps Hub Auto-SSL Hook:** Automatically provisions and activates HTTPS certificates for newly deployed applications (WordPress, Nextcloud, Ghost, etc.) during 1-Click deployment.
 - **Safe Revocation & HTTP Fallback:** Revokes certificates via ACME and automatically downgrades Nginx virtual hosts back to clean HTTP port 80 to eliminate downtime.
+
+### 📁 Enterprise File Manager & Operations Engine (v1.15.0)
+NexusControl provides a complete, desktop-grade web file manager engineered for security, speed, and safety:
+- **Fast Filename & Content Search:** High-performance search (`GET /api/files/search`) powered by native `fs.promises.readdir` with case-insensitivity, recursive traversal, 200-result cap, and 5-second scan timeouts. Includes safe content grep searching inside text files (<2MB) with line numbers and snippets.
+- **Drag & Drop Move with Conflict Protection:** Seamless multi-item drag & drop moving onto folder rows, grid cards, and breadcrumb segments with live ring highlights, validation against self-drops, and a Move Confirmation modal supporting **Overwrite**, **Skip**, and **Keep Both (Auto-Rename)**.
+- **Debounced Search with Request Cancellation:** 300ms debounce timer paired with native `AbortController` cancellation so fast typing never floods the backend or renders stale search results.
+- **Viewport-Aware Context Menu:** Dynamic dimension measurement via `useLayoutEffect` that flips and clamps context menus within 12px viewport boundaries, with a slim styled scrollbar on short viewports.
+- **Grid View Long Filename UX:** 2-line clamps for uniform grid alignments, 200ms delayed hover popovers showing full filenames without layout shifts, and full in-place name expansion on selection.
+- **Disaster-Safe Trash & Chmod Management:** Two-stage deletion with system Trash inspection, restoration, and visual POSIX octal permission management.
 
 ### 💾 Disaster Recovery Engine
 - **Streaming Zstandard (`zstd`) Compression:** High-speed, high-ratio compression of application configurations, databases, and system paths.

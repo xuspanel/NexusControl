@@ -5,6 +5,19 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.15.0] - 2026-12-01
+
+### Added
+- **File Manager Search API (`GET /api/files/search`):** Fixed broken search endpoint with native `fs.promises.readdir` filename matching, case-insensitivity, recursive traversal, 200 items result cap, and a 5-second scan timeout guard to protect the Node.js event loop.
+- **Content Grep Search:** Added text file content search (`content=true`) returning matching line numbers and contextual snippets (skipping binary files and files > 2MB to protect the ~35MB RAM footprint).
+- **Move Conflict Check API (`POST /api/files/move/check`):** Pre-flight validation flagging self-drops, moving folders into their own descendants, and colliding destination filenames.
+- **Enhanced Move API (`POST /api/files/move`):** Added support for batch source arrays, destination targets, conflict strategies (`overwrite`, `skip`, `rename`), and cryptographic audit logging (`FILE_MOVE`).
+- **Drag & Drop Moving:** Implemented HTML5 drag & drop in both List and Grid views with multi-selection drag badge counts, clear drop target ring highlights on folders and breadcrumb segments, and drop validation against self-drops.
+- **Move Confirmation & Overwrite Modal:** Integrated interactive Move Confirmation modal allowing operators to review moves and select between Overwrite, Skip, and Keep Both (Auto-Rename) for conflicting items.
+- **Search Debounce & Cancellation:** Added 300ms debouncing and `AbortController` cancellation to the File Manager search input to prevent network request flooding during rapid typing.
+- **Grid View Long Filename UX:** Redesigned Grid View item cards with uniform 2-line clamps (`line-clamp-2 break-words`), non-intrusive 200ms-delayed hover popovers showing full filenames, and in-place expansion upon item selection.
+- **Viewport-Aware Context Menu:** Added `useLayoutEffect` dimension measurement and boundary clamping/flipping within 12px viewport margins, alongside a smooth slim scrollbar and `max-h-[calc(100vh-24px)]` overflow protection.
+
 ## [v1.14.4] - 2026-11-30
 
 ### Fixed

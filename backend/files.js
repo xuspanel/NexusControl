@@ -418,53 +418,52 @@ async function moveItems(sources, destDir, resolution = 'overwrite') {
 
   const task = tasks.createTask('move', `Moving ${sources.length} items to ${path.basename(normDest)}`);
 
-  (async () => {
-    try {
-      for (let i = 0; i < sources.length; i++) {
-        const src = sanitizePath(sources[i]);
-        const baseName = path.basename(src);
-        let dest = path.join(normDest, baseName);
+  try {
+    for (let i = 0; i < sources.length; i++) {
+      const src = sanitizePath(sources[i]);
+      const baseName = path.basename(src);
+      let dest = path.join(normDest, baseName);
 
-        if (fs.existsSync(dest)) {
-          if (resolution === 'skip') {
-            continue;
-          } else if (resolution === 'keepBoth') {
-            const parsed = path.parse(dest);
-            let c = 1;
-            do {
-              dest = path.join(normDest, `${parsed.name} (${c})${parsed.ext}`);
-              c++;
-            } while (fs.existsSync(dest));
-          } else if (resolution === 'overwrite') {
-            await fsp.rm(dest, { recursive: true, force: true });
-          }
+      if (fs.existsSync(dest)) {
+        if (resolution === 'skip') {
+          continue;
+        } else if (resolution === 'keepBoth' || resolution === 'rename') {
+          const parsed = path.parse(dest);
+          let c = 1;
+          do {
+            dest = path.join(normDest, `${parsed.name} (${c})${parsed.ext}`);
+            c++;
+          } while (fs.existsSync(dest));
+        } else if (resolution === 'overwrite') {
+          await fsp.rm(dest, { recursive: true, force: true });
         }
-
-        try {
-          await fsp.rename(src, dest);
-        } catch (err) {
-          if (err.code === 'EXDEV') {
-            const stat = await fsp.lstat(src);
-            if (stat.isDirectory()) {
-              await fsp.cp(src, dest, { recursive: true });
-            } else {
-              await fsp.copyFile(src, dest);
-            }
-            await fsp.rm(src, { recursive: true, force: true });
-          } else {
-            throw err;
-          }
-        }
-        tasks.updateTask(task.id, { progress: Math.round(((i + 1) / sources.length) * 100) });
       }
 
-      tasks.updateTask(task.id, { progress: 100, status: 'completed' });
-    } catch (err) {
-      tasks.updateTask(task.id, { status: 'failed', error: err.message });
+      try {
+        await fsp.rename(src, dest);
+      } catch (err) {
+        if (err.code === 'EXDEV') {
+          const stat = await fsp.lstat(src);
+          if (stat.isDirectory()) {
+            await fsp.cp(src, dest, { recursive: true });
+          } else {
+            await fsp.copyFile(src, dest);
+          }
+          await fsp.rm(src, { recursive: true, force: true });
+        } else {
+          throw err;
+        }
+      }
+      tasks.updateTask(task.id, { progress: Math.round(((i + 1) / sources.length) * 100) });
     }
-  })();
 
-  return { taskId: task.id, count: sources.length };
+    tasks.updateTask(task.id, { progress: 100, status: 'completed' });
+  } catch (err) {
+    tasks.updateTask(task.id, { status: 'failed', error: err.message });
+    throw err;
+  }
+
+  return { taskId: task.id, count: sources.length, success: true };
 }
 
 // Delete permanently
@@ -531,48 +530,36 @@ function getMounts() {
   }
 }
 
-// Advanced Search (filename and content grep)
-async function searchFiles(baseDir, query, contentSearch = false, isRegex = false, maxResults = 100) {
+// Advanced Search (filename and content search)
+async function searchFiles(baseDir, query, options = {}) {
+  let isRecursive = true;
+  let isContentSearch = false;
+  let maxResults = 200;
+  let timeoutMs = 5000;
+
+  if (typeof options === 'boolean') {
+    isContentSearch = options;
+    maxResults = typeof arguments[4] === 'number' ? arguments[4] : 200;
+    isRecursive = true;
+  } else if (typeof options === 'object') {
+    if (options.recursive !== undefined) {
+      isRecursive = options.recursive === true || options.recursive === 'true';
+    }
+    if (options.content !== undefined) {
+      isContentSearch = options.content === true || options.content === 'true';
+    }
+    if (options.maxResults) maxResults = options.maxResults;
+    if (options.timeoutMs) timeoutMs = options.timeoutMs;
+  }
+
   const normBase = sanitizePath(baseDir);
+  const lowerQuery = (query || '').toLowerCase();
   const results = [];
-
-  if (contentSearch) {
-    // Safe grep content search
-    return new Promise((resolve) => {
-      const args = ['-r', '-n', '-I', '--max-count=1', query, normBase];
-      execFile('grep', args, { maxBuffer: 1024 * 1024 * 2 }, (err, stdout) => {
-        if (!stdout) return resolve([]);
-        const lines = stdout.trim().split('\n');
-        for (const line of lines.slice(0, maxResults)) {
-          const firstColon = line.indexOf(':');
-          const secondColon = line.indexOf(':', firstColon + 1);
-          if (firstColon !== -1 && secondColon !== -1) {
-            const fPath = line.slice(0, firstColon);
-            const lineNum = line.slice(firstColon + 1, secondColon);
-            const snippet = line.slice(secondColon + 1).trim();
-            results.push({
-              path: fPath,
-              name: path.basename(fPath),
-              line: parseInt(lineNum, 10),
-              snippet: snippet.slice(0, 150)
-            });
-          }
-        }
-        resolve(results);
-      });
-    });
-  }
-
-  // Filename search using fast recursive readdir
-  let matcher;
-  try {
-    matcher = isRegex ? new RegExp(query, 'i') : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-  } catch {
-    matcher = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-  }
+  const startTime = Date.now();
 
   async function walk(dir, depth = 0) {
-    if (depth > 6 || results.length >= maxResults) return;
+    if (Date.now() - startTime > timeoutMs || results.length >= maxResults) return;
+
     let entries;
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
@@ -581,22 +568,74 @@ async function searchFiles(baseDir, query, contentSearch = false, isRegex = fals
     }
 
     for (const entry of entries) {
-      if (results.length >= maxResults) break;
-      const full = path.join(dir, entry.name);
-      if (matcher.test(entry.name)) {
+      if (Date.now() - startTime > timeoutMs || results.length >= maxResults) return;
+
+      const itemPath = path.join(dir, entry.name);
+      let lstat;
+      try {
+        lstat = await fsp.lstat(itemPath);
+      } catch {
+        continue;
+      }
+
+      const isDir = entry.isDirectory();
+      const isSymlink = entry.isSymbolicLink();
+      const matchesName = entry.name.toLowerCase().includes(lowerQuery);
+      let matchesContent = false;
+      let matchedSnippet = null;
+      let matchedLine = null;
+
+      if (isContentSearch && !isDir && !isSymlink && lstat.size <= 2 * 1024 * 1024) {
+        try {
+          const buf = await fsp.readFile(itemPath);
+          if (!isBinaryBuffer(buf)) {
+            const text = buf.toString('utf8');
+            const lines = text.split('\n');
+            for (let i = 0; i < lines.length; i++) {
+              if (lines[i].toLowerCase().includes(lowerQuery)) {
+                matchesContent = true;
+                matchedLine = i + 1;
+                matchedSnippet = lines[i].trim().slice(0, 150);
+                break;
+              }
+            }
+          }
+        } catch {}
+      }
+
+      if (matchesName || matchesContent) {
+        const ext = path.extname(entry.name).toLowerCase();
         results.push({
-          path: full,
           name: entry.name,
-          isDirectory: entry.isDirectory()
+          path: itemPath,
+          isDirectory: isDir,
+          isSymbolicLink: isSymlink,
+          size: isDir ? 0 : lstat.size,
+          permissions: formatPermissions(lstat.mode, isDir, isSymlink),
+          octalMode: formatOctalMode(lstat.mode),
+          owner: getUserName(lstat.uid),
+          group: getGroupName(lstat.gid),
+          mtime: lstat.mtime.toISOString(),
+          ext,
+          mimeType: mime.lookup(entry.name) || (isDir ? 'inode/directory' : 'application/octet-stream'),
+          snippet: matchedSnippet,
+          line: matchedLine
         });
       }
-      if (entry.isDirectory() && !entry.name.startsWith('.') && !full.startsWith('/proc') && !full.startsWith('/sys')) {
-        await walk(full, depth + 1);
+
+      if (isRecursive && isDir && !isSymlink && !itemPath.startsWith('/proc') && !itemPath.startsWith('/sys')) {
+        await walk(itemPath, depth + 1);
       }
     }
   }
 
-  await walk(normBase);
+  try {
+    const baseStat = await fsp.stat(normBase);
+    if (baseStat.isDirectory()) {
+      await walk(normBase, 0);
+    }
+  } catch {}
+
   return results;
 }
 
@@ -658,6 +697,8 @@ module.exports = {
   sanitizePath,
   formatPermissions,
   formatOctalMode,
+  getUserName,
+  getGroupName,
   listDirectory,
   readFileContent,
   writeFileContent,

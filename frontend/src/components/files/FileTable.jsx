@@ -1,4 +1,4 @@
-import React, { useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import {
   ArrowRight,
   Shield,
@@ -39,12 +39,15 @@ export default function FileTable({
   sortBy,
   sortOrder,
   onSortChange,
-  clipboard
+  clipboard,
+  onMoveRequest,
+  currentPath = '/'
 }) {
   const isAllSelected =
     items.length > 0 &&
     items.every((it) => selectedItems.includes(it.name) || selectedPaths.has(it.path));
 
+  const [dropTarget, setDropTarget] = useState(null);
   const holdTimeout = useRef(null);
   const isLongPressTriggered = useRef(false);
   const isTouchInteraction = useRef(false);
@@ -78,6 +81,69 @@ export default function FileTable({
     if (holdTimeout.current) {
       clearTimeout(holdTimeout.current);
       holdTimeout.current = null;
+    }
+  };
+
+  const handleDragStart = (e, item) => {
+    const isSelected = selectedItems.includes(item.name) || selectedPaths.has(item.path);
+    let sourcesToMove;
+
+    if (isSelected && (selectedItems.length > 1 || selectedPaths.size > 1)) {
+      sourcesToMove = items
+        .filter((i) => selectedItems.includes(i.name) || selectedPaths.has(i.path))
+        .map((i) => i.path);
+    } else {
+      sourcesToMove = [item.path];
+    }
+
+    e.dataTransfer.setData('application/json', JSON.stringify({ sources: sourcesToMove }));
+    e.dataTransfer.effectAllowed = 'move';
+
+    // Drag badge
+    const badge = document.createElement('div');
+    badge.className = 'fixed -top-full left-0 px-2.5 py-1 rounded-md bg-emerald-600 text-white text-[11px] font-mono font-medium shadow-2xl pointer-events-none z-[99999]';
+    badge.textContent = sourcesToMove.length > 1 ? `Moving ${sourcesToMove.length} items` : `Moving ${item.name}`;
+    document.body.appendChild(badge);
+    e.dataTransfer.setDragImage(badge, 15, 15);
+    setTimeout(() => {
+      if (document.body.contains(badge)) document.body.removeChild(badge);
+    }, 0);
+  };
+
+  const handleDragOver = (e, targetFolder) => {
+    if (!targetFolder.isDirectory) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (dropTarget !== targetFolder.path) {
+      setDropTarget(targetFolder.path);
+    }
+  };
+
+  const handleDragLeave = (e, targetFolder) => {
+    if (e.currentTarget.contains(e.relatedTarget)) return;
+    if (dropTarget === targetFolder.path) {
+      setDropTarget(null);
+    }
+  };
+
+  const handleDrop = (e, targetFolder) => {
+    e.preventDefault();
+    setDropTarget(null);
+    if (!targetFolder.isDirectory) return;
+
+    try {
+      const data = JSON.parse(e.dataTransfer.getData('application/json'));
+      if (data && Array.isArray(data.sources) && data.sources.length > 0) {
+        // Disallow dropping onto itself or its descendant
+        const validSources = data.sources.filter(
+          (src) => src !== targetFolder.path && !targetFolder.path.startsWith(src + '/')
+        );
+        if (validSources.length > 0) {
+          onMoveRequest?.(validSources, targetFolder.path);
+        }
+      }
+    } catch (err) {
+      console.warn('[DND Drop error]', err);
     }
   };
 
@@ -191,6 +257,11 @@ export default function FileTable({
                   return (
                     <tr
                       key={item.path}
+                      draggable="true"
+                      onDragStart={(e) => handleDragStart(e, item)}
+                      onDragOver={(e) => item.isDirectory && handleDragOver(e, item)}
+                      onDragLeave={(e) => item.isDirectory && handleDragLeave(e, item)}
+                      onDrop={(e) => item.isDirectory && handleDrop(e, item)}
                       onClick={(e) => handleRowClick(e, item, false)}
                       onDoubleClick={(e) => handleRowDoubleClick(e, item)}
                       onTouchStart={() => handleTouchStart(item)}
@@ -202,7 +273,9 @@ export default function FileTable({
                         onContextMenu(e, item);
                       }}
                       className={`cursor-pointer transition-colors group ${
-                        selectedItems.includes(item.name) || isSelected
+                        dropTarget === item.path
+                          ? 'ring-2 ring-emerald-500 bg-emerald-500/15 dark:bg-emerald-500/20'
+                          : selectedItems.includes(item.name) || isSelected
                           ? 'bg-blue-500/15 dark:bg-blue-600/20 text-blue-900 dark:text-blue-100 font-medium'
                           : 'hover:bg-zinc-100 dark:hover:bg-zinc-900/60 text-zinc-800 dark:text-zinc-300'
                       } ${isCut ? 'opacity-50' : ''}`}
@@ -376,6 +449,11 @@ export default function FileTable({
             return (
               <div
                 key={item.path}
+                draggable="true"
+                onDragStart={(e) => handleDragStart(e, item)}
+                onDragOver={(e) => item.isDirectory && handleDragOver(e, item)}
+                onDragLeave={(e) => item.isDirectory && handleDragLeave(e, item)}
+                onDrop={(e) => item.isDirectory && handleDrop(e, item)}
                 onClick={(e) => handleRowClick(e, item, false)}
                 onDoubleClick={(e) => handleRowDoubleClick(e, item)}
                 onTouchStart={() => handleTouchStart(item)}
@@ -386,8 +464,10 @@ export default function FileTable({
                   e.stopPropagation();
                   onContextMenu(e, item);
                 }}
-                className={`relative p-3 rounded-xl border flex flex-col items-center text-center cursor-pointer transition-all min-h-[110px] justify-between ${
-                  selectedItems.includes(item.name) || isSelected
+                className={`relative p-3 rounded-xl border flex flex-col items-center text-center cursor-pointer transition-all min-h-[110px] justify-between group/card ${
+                  dropTarget === item.path
+                    ? 'ring-2 ring-emerald-500 bg-emerald-500/15 dark:bg-emerald-500/20'
+                    : selectedItems.includes(item.name) || isSelected
                     ? 'bg-blue-500/15 dark:bg-blue-600/20 border-blue-600 dark:border-blue-500 text-blue-900 dark:text-blue-100 ring-2 ring-blue-500/40 shadow-sm font-medium'
                     : 'bg-white dark:bg-zinc-900/40 border-zinc-200 dark:border-zinc-800/60 hover:bg-zinc-100 dark:hover:bg-zinc-800/60 hover:border-zinc-300 dark:hover:border-zinc-700 text-zinc-800 dark:text-zinc-300'
                 } ${isCut ? 'opacity-50' : ''}`}
@@ -409,9 +489,24 @@ export default function FileTable({
                   <div className="p-2.5 rounded-lg bg-zinc-100 dark:bg-zinc-950/60 mb-2">
                     {getFileIcon(item, item.isDirectory, 'w-8 h-8')}
                   </div>
-                  <span className="w-full text-xs font-medium truncate font-sans px-1 text-zinc-900 dark:text-zinc-100" title={item.name}>
-                    {item.name}
-                  </span>
+
+                  <div className="relative w-full flex justify-center">
+                    <span
+                      className={`w-full text-xs font-medium font-sans px-1 text-zinc-900 dark:text-zinc-100 transition-all ${
+                        isSelected ? 'line-clamp-none break-words' : 'line-clamp-2 break-words'
+                      }`}
+                    >
+                      {item.name}
+                    </span>
+
+                    {/* Styled hover popover showing full filename after 200ms delay without shifting surrounding cards */}
+                    <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 opacity-0 invisible group-hover/card:opacity-100 group-hover/card:visible transition-all duration-150 delay-200 z-40 max-w-[240px] min-w-[120px]">
+                      <div className="bg-zinc-950 text-zinc-100 text-[11px] font-mono py-1 px-2.5 rounded-md shadow-2xl border border-zinc-700/80 break-words text-center leading-tight">
+                        {item.name}
+                      </div>
+                    </div>
+                  </div>
+
                   <span className="text-[10px] text-zinc-500 font-mono mt-0.5">
                     {item.isDirectory ? 'directory' : item.sizeFormatted || `${item.size} B`}
                   </span>

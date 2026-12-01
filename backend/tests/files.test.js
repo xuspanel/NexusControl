@@ -91,4 +91,235 @@ describe('Files Manager & Path Traversal Guardrails', () => {
     expect(deleteRes.status).toBe(200);
     expect(fs.existsSync(testFilePath)).toBe(false);
   });
+
+  describe('File Search API (GET /api/files/search)', () => {
+    const searchTestDir = path.join(sandboxedDir, 'search_suite');
+    const subDir = path.join(searchTestDir, 'nested_folder');
+
+    beforeAll(() => {
+      fs.mkdirSync(subDir, { recursive: true });
+      fs.writeFileSync(path.join(searchTestDir, 'alpha_service.conf'), 'PORT=8080\nSECRET_KEY=nexus_alpha\n');
+      fs.writeFileSync(path.join(searchTestDir, 'beta_daemon.txt'), 'Lorem ipsum dolor sit amet\nTargetSnippetInsideBeta\n');
+      fs.writeFileSync(path.join(subDir, 'gamma_nested_service.log'), '2026-12-01 [INFO] Deep nested log entry\n');
+    });
+
+    afterAll(() => {
+      try {
+        if (fs.existsSync(searchTestDir)) {
+          fs.rmSync(searchTestDir, { recursive: true, force: true });
+        }
+      } catch {}
+    });
+
+    test('Rejects missing or empty query with HTTP 400', async () => {
+      const res = await request(app)
+        .get('/api/files/search')
+        .query({ path: searchTestDir, query: '   ' })
+        .set(authHeader);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('query parameter is required');
+    });
+
+    test('Rejects path traversal attempts with HTTP 403', async () => {
+      const res = await request(app)
+        .get('/api/files/search')
+        .query({ path: '../../../etc', query: 'hosts' })
+        .set(authHeader);
+
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain('Path traversal forbidden');
+    });
+
+    test('Rejects null bytes in path or query with HTTP 400', async () => {
+      const res = await request(app)
+        .get('/api/files/search')
+        .query({ path: searchTestDir, query: 'conf\0test' })
+        .set(authHeader);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('Null byte injection detected');
+    });
+
+    test('Performs case-insensitive filename search (non-recursive)', async () => {
+      const res = await request(app)
+        .get('/api/files/search')
+        .query({ path: searchTestDir, query: 'ALPHA', recursive: 'false' })
+        .set(authHeader);
+
+      expect(res.status).toBe(200);
+      expect(res.body.items).toBeDefined();
+      expect(res.body.items.length).toBe(1);
+      expect(res.body.items[0].name).toBe('alpha_service.conf');
+    });
+
+    test('Performs recursive search finding items in subdirectories', async () => {
+      const res = await request(app)
+        .get('/api/files/search')
+        .query({ path: searchTestDir, query: 'service', recursive: 'true' })
+        .set(authHeader);
+
+      expect(res.status).toBe(200);
+      const names = res.body.items.map((i) => i.name);
+      expect(names).toContain('alpha_service.conf');
+      expect(names).toContain('gamma_nested_service.log');
+    });
+
+    test('Performs content search returning line number and snippet', async () => {
+      const res = await request(app)
+        .get('/api/files/search')
+        .query({ path: searchTestDir, query: 'TargetSnippetInsideBeta', content: 'true', recursive: 'true' })
+        .set(authHeader);
+
+      expect(res.status).toBe(200);
+      expect(res.body.items.length).toBeGreaterThanOrEqual(1);
+      const matched = res.body.items.find((i) => i.name === 'beta_daemon.txt');
+      expect(matched).toBeDefined();
+      expect(matched.line).toBe(2);
+      expect(matched.snippet).toContain('TargetSnippetInsideBeta');
+    });
+  });
+
+  describe('Move Conflict Check & Batch Move API', () => {
+    const moveTestDir = path.join(sandboxedDir, 'move_suite');
+    const folderA = path.join(moveTestDir, 'folderA');
+    const folderB = path.join(moveTestDir, 'folderB');
+
+    beforeEach(() => {
+      try {
+        if (fs.existsSync(moveTestDir)) fs.rmSync(moveTestDir, { recursive: true, force: true });
+      } catch {}
+      fs.mkdirSync(folderA, { recursive: true });
+      fs.mkdirSync(folderB, { recursive: true });
+      fs.writeFileSync(path.join(folderA, 'document.txt'), 'Original FolderA Content');
+      fs.writeFileSync(path.join(folderB, 'document.txt'), 'Existing FolderB Content');
+      fs.writeFileSync(path.join(folderA, 'unique.txt'), 'Unique Content');
+    });
+
+    afterAll(() => {
+      try {
+        if (fs.existsSync(moveTestDir)) fs.rmSync(moveTestDir, { recursive: true, force: true });
+      } catch {}
+    });
+
+    test('POST /api/files/move/check flags conflicts and invalid moves (self-drop & descendant)', async () => {
+      const res = await request(app)
+        .post('/api/files/move/check')
+        .set(authHeader)
+        .send({
+          sources: [
+            path.join(folderA, 'document.txt'),
+            path.join(folderA, 'unique.txt'),
+            folderA // moving folderA into folderB is valid, but folderA into folderA/child is invalid
+          ],
+          destination: folderB
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.body.conflicts).toContain('document.txt');
+      expect(res.body.invalidMoves).toEqual([]);
+
+      // Test self-drop (moving document.txt to folderA itself)
+      const selfDropRes = await request(app)
+        .post('/api/files/move/check')
+        .set(authHeader)
+        .send({
+          sources: [path.join(folderA, 'document.txt')],
+          destination: folderA
+        });
+      expect(selfDropRes.status).toBe(200);
+      expect(selfDropRes.body.invalidMoves).toContain(path.join(folderA, 'document.txt'));
+
+      // Test moving folder into its descendant
+      const nestedInA = path.join(folderA, 'nested');
+      fs.mkdirSync(nestedInA, { recursive: true });
+      const descendantRes = await request(app)
+        .post('/api/files/move/check')
+        .set(authHeader)
+        .send({
+          sources: [folderA],
+          destination: nestedInA
+        });
+      expect(descendantRes.status).toBe(200);
+      expect(descendantRes.body.invalidMoves).toContain(folderA);
+    });
+
+    test('POST /api/files/move executes move with conflictStrategy: overwrite', async () => {
+      const srcDoc = path.join(folderA, 'document.txt');
+      const destDoc = path.join(folderB, 'document.txt');
+
+      const res = await request(app)
+        .post('/api/files/move')
+        .set(authHeader)
+        .send({
+          sources: [srcDoc],
+          destination: folderB,
+          conflictStrategy: 'overwrite'
+        });
+
+      expect(res.status).toBe(200);
+      expect(fs.existsSync(srcDoc)).toBe(false);
+      expect(fs.existsSync(destDoc)).toBe(true);
+      expect(fs.readFileSync(destDoc, 'utf8')).toBe('Original FolderA Content');
+    });
+
+    test('POST /api/files/move executes move with conflictStrategy: skip', async () => {
+      const srcDoc = path.join(folderA, 'document.txt');
+      const destDoc = path.join(folderB, 'document.txt');
+
+      const res = await request(app)
+        .post('/api/files/move')
+        .set(authHeader)
+        .send({
+          sources: [srcDoc],
+          destination: folderB,
+          conflictStrategy: 'skip'
+        });
+
+      expect(res.status).toBe(200);
+      // Source should remain because it was skipped
+      expect(fs.existsSync(srcDoc)).toBe(true);
+      // Destination should keep original FolderB content
+      expect(fs.readFileSync(destDoc, 'utf8')).toBe('Existing FolderB Content');
+    });
+
+    test('POST /api/files/move executes move with conflictStrategy: rename (keepBoth)', async () => {
+      const srcDoc = path.join(folderA, 'document.txt');
+      const destDoc = path.join(folderB, 'document.txt');
+      const renamedDoc = path.join(folderB, 'document (1).txt');
+
+      const res = await request(app)
+        .post('/api/files/move')
+        .set(authHeader)
+        .send({
+          sources: [srcDoc],
+          destination: folderB,
+          conflictStrategy: 'rename'
+        });
+
+      expect(res.status).toBe(200);
+      expect(fs.existsSync(srcDoc)).toBe(false);
+      expect(fs.existsSync(destDoc)).toBe(true);
+      expect(fs.existsSync(renamedDoc)).toBe(true);
+      expect(fs.readFileSync(renamedDoc, 'utf8')).toBe('Original FolderA Content');
+      expect(fs.readFileSync(destDoc, 'utf8')).toBe('Existing FolderB Content');
+    });
+
+    test('POST /api/files/move rejects moving a folder into its own descendant with HTTP 400', async () => {
+      const nestedInA = path.join(folderA, 'nested_child');
+      fs.mkdirSync(nestedInA, { recursive: true });
+
+      const res = await request(app)
+        .post('/api/files/move')
+        .set(authHeader)
+        .send({
+          sources: [folderA],
+          destination: nestedInA,
+          conflictStrategy: 'overwrite'
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('Cannot move');
+    });
+  });
 });

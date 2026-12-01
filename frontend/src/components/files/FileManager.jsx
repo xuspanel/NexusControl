@@ -11,6 +11,7 @@ import ImageViewerModal from './ImageViewerModal';
 import PdfViewerModal from './PdfViewerModal';
 import ChmodModal from './ChmodModal';
 import ConflictModal from './ConflictModal';
+import MoveConfirmModal from './MoveConfirmModal';
 import UploadModal from './UploadModal';
 import TaskPopover from './TaskPopover';
 import TrashModal from './TrashModal';
@@ -34,8 +35,21 @@ export default function FileManager({ token, onShowToast }) {
 
   // Search & Filter State
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [isRecursiveSearch, setIsRecursiveSearch] = useState(false);
   const [isContentSearch, setIsContentSearch] = useState(false);
+  const abortControllerRef = useRef(null);
+
+  // Debounce search query by 300ms
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, 300);
+    return () => clearTimeout(handler);
+  }, [searchQuery]);
+
+  // Drag & Drop Move Modal State
+  const [moveModalState, setMoveModalState] = useState(null); // { sources, destination, conflicts }
 
   // Selection & Clipboard
   const [selectedItems, setSelectedItems] = useState([]); // Stores an array of file/folder names or paths
@@ -97,18 +111,26 @@ export default function FileManager({ token, onShowToast }) {
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isFabOpen, setIsFabOpen] = useState(false);
 
-  // Fetch file list
+  // Fetch file list with 300ms debounce & AbortController cancellation
   const fetchDirectory = useCallback(async (dirPath) => {
     if (!token) return;
+
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setIsLoading(true);
     try {
       let url = `/api/files/list?path=${encodeURIComponent(dirPath)}&showHidden=${showHidden}&sortBy=${sortBy}&sortOrder=${sortOrder}`;
-      if (searchQuery.trim()) {
-        url = `/api/files/search?path=${encodeURIComponent(dirPath)}&query=${encodeURIComponent(searchQuery)}&recursive=${isRecursiveSearch}&content=${isContentSearch}`;
+      if (debouncedSearchQuery.trim()) {
+        url = `/api/files/search?path=${encodeURIComponent(dirPath)}&query=${encodeURIComponent(debouncedSearchQuery)}&recursive=${isRecursiveSearch}&content=${isContentSearch}`;
       }
 
       const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${token}` }
+        headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal
       });
 
       const data = await res.json();
@@ -125,16 +147,17 @@ export default function FileManager({ token, onShowToast }) {
         return prev.filter((val) => validNames.has(val) || validPaths.has(val));
       });
     } catch (err) {
+      if (err.name === 'AbortError') return;
       onShowToast?.(`Error: ${err.message}`, 'error');
     } finally {
       setIsLoading(false);
     }
-  }, [token, showHidden, sortBy, sortOrder, searchQuery, isRecursiveSearch, isContentSearch, onShowToast]);
+  }, [token, showHidden, sortBy, sortOrder, debouncedSearchQuery, isRecursiveSearch, isContentSearch, onShowToast]);
 
   // Load directory on path or filter change
   useEffect(() => {
     fetchDirectory(currentPath);
-  }, [currentPath, showHidden, sortBy, sortOrder, searchQuery, isRecursiveSearch, isContentSearch, fetchDirectory]);
+  }, [currentPath, showHidden, sortBy, sortOrder, debouncedSearchQuery, isRecursiveSearch, isContentSearch, fetchDirectory]);
 
   // Reset selections ONLY when navigating to a different folder path
   useEffect(() => {
@@ -492,6 +515,65 @@ export default function FileManager({ token, onShowToast }) {
       fetchDirectory(currentPath);
     } catch (err) {
       onShowToast?.(`Conflict resolution error: ${err.message}`, 'error');
+    }
+  };
+
+  // Drag & Drop Move Handlers
+  const handleMoveRequest = async (sources, destination) => {
+    if (!sources || sources.length === 0 || !destination) return;
+    try {
+      const res = await fetch('/api/files/move/check', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ sources, destination })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to check move conflicts');
+
+      if (data.invalidMoves && data.invalidMoves.length > 0) {
+        onShowToast?.('Cannot move item(s) into itself or its current directory.', 'warning');
+      }
+
+      const validSources = sources.filter((s) => !(data.invalidMoves || []).includes(s));
+      if (validSources.length === 0) return;
+
+      setMoveModalState({
+        sources: validSources,
+        destination,
+        conflicts: data.conflicts || []
+      });
+    } catch (err) {
+      onShowToast?.(`Move check error: ${err.message}`, 'error');
+    }
+  };
+
+  const handleConfirmMove = async (conflictStrategy) => {
+    if (!moveModalState) return;
+    const { sources, destination } = moveModalState;
+    try {
+      const res = await fetch('/api/files/move', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          sources,
+          destination,
+          conflictStrategy
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Move operation failed');
+
+      onShowToast?.(`Moved ${sources.length} item${sources.length > 1 ? 's' : ''} to ${destination}`, 'success');
+      setMoveModalState(null);
+      fetchDirectory(currentPath);
+    } catch (err) {
+      onShowToast?.(`Move error: ${err.message}`, 'error');
     }
   };
 
@@ -892,6 +974,7 @@ export default function FileManager({ token, onShowToast }) {
         onToggleSidebar={() => setIsMobileSidebarOpen((v) => !v)}
         selectedCount={selectedItems.length}
         onCopyTo={() => handleOpenCopyTo()}
+        onMoveRequest={handleMoveRequest}
       />
 
       {/* Main Workspace Body */}
@@ -962,6 +1045,8 @@ export default function FileManager({ token, onShowToast }) {
             }
           }}
           clipboard={clipboard}
+          onMoveRequest={handleMoveRequest}
+          currentPath={currentPath}
         />
 
         {/* Mobile Floating Action Button (FAB) Speed-Dial */}
@@ -1154,6 +1239,17 @@ export default function FileManager({ token, onShowToast }) {
           actionType={conflictState.actionType}
           onResolve={handleResolveConflict}
           onClose={() => setConflictState(null)}
+        />
+      )}
+
+      {/* Drag & Drop Move Confirmation Modal */}
+      {moveModalState && (
+        <MoveConfirmModal
+          sources={moveModalState.sources}
+          destination={moveModalState.destination}
+          conflicts={moveModalState.conflicts}
+          onConfirm={handleConfirmMove}
+          onClose={() => setMoveModalState(null)}
         />
       )}
 

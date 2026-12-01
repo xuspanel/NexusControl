@@ -1,5 +1,6 @@
 const express = require('express');
 const path = require('node:path');
+const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const multer = require('multer');
 const files = require('./files');
@@ -47,11 +48,17 @@ function enforceDirectoryJail(req, res, next) {
     if (typeof req.body.target === 'string') candidatePaths.push(req.body.target);
     if (typeof req.body.source === 'string') candidatePaths.push(req.body.source);
     if (typeof req.body.destination === 'string') candidatePaths.push(req.body.destination);
+    if (typeof req.body.destinationDir === 'string') candidatePaths.push(req.body.destinationDir);
     if (typeof req.body.dir === 'string') candidatePaths.push(req.body.dir);
     if (typeof req.body.from === 'string') candidatePaths.push(req.body.from);
     if (typeof req.body.to === 'string') candidatePaths.push(req.body.to);
     if (Array.isArray(req.body.paths)) {
       for (const p of req.body.paths) {
+        if (typeof p === 'string') candidatePaths.push(p);
+      }
+    }
+    if (Array.isArray(req.body.sources)) {
+      for (const p of req.body.sources) {
         if (typeof p === 'string') candidatePaths.push(p);
       }
     }
@@ -340,20 +347,85 @@ router.post('/copy', async (req, res) => {
   }
 });
 
+// 10b. Move conflict & invalid move check
+router.post('/move/check', async (req, res) => {
+  try {
+    const { sources, destination, destinationDir } = req.body || {};
+    const dest = destination || destinationDir;
+
+    if (!Array.isArray(sources) || typeof dest !== 'string' || !dest.trim()) {
+      return res.status(400).json({ error: 'sources array and destination string are required.' });
+    }
+
+    const normDest = files.sanitizePath(dest);
+    const conflicts = [];
+    const invalidMoves = [];
+
+    for (const src of sources) {
+      if (typeof src !== 'string' || !src.trim()) continue;
+      const normSrc = files.sanitizePath(src);
+      const baseName = path.basename(normSrc);
+
+      // Self-drop: moving onto itself or moving to its current parent directory
+      if (normSrc === normDest || path.dirname(normSrc) === normDest) {
+        invalidMoves.push(normSrc);
+        continue;
+      }
+
+      // Check if moving a folder into its own descendant
+      if (normDest.startsWith(normSrc.endsWith('/') ? normSrc : normSrc + '/')) {
+        invalidMoves.push(normSrc);
+        continue;
+      }
+
+      // Check if target already exists in destination
+      const targetPath = path.join(normDest, baseName);
+      if (fs.existsSync(targetPath)) {
+        conflicts.push(baseName);
+      }
+    }
+
+    res.json({ conflicts, invalidMoves });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // 11. Move items
 router.post('/move', async (req, res) => {
   try {
-    const { sources, destinationDir, resolution } = req.body;
-    if (!Array.isArray(sources) || !destinationDir) {
-      return res.status(400).json({ error: 'sources array and destinationDir are required.' });
+    const { sources, destination, destinationDir, conflictStrategy, resolution } = req.body || {};
+    const dest = destination || destinationDir;
+    const strategy = conflictStrategy || resolution || 'overwrite';
+
+    if (!Array.isArray(sources) || !dest) {
+      return res.status(400).json({ error: 'sources array and destination are required.' });
     }
 
-    const conflicts = files.checkConflicts(sources, destinationDir);
-    if (conflicts.length > 0 && !resolution) {
+    const normDest = files.sanitizePath(dest);
+    for (const src of sources) {
+      const normSrc = files.sanitizePath(src);
+      if (normSrc === normDest || normDest.startsWith(normSrc.endsWith('/') ? normSrc : normSrc + '/')) {
+        return res.status(400).json({ error: `Cannot move '${normSrc}' into itself or its descendant.` });
+      }
+    }
+
+    const conflicts = files.checkConflicts(sources, normDest);
+    if (conflicts.length > 0 && !conflictStrategy && !resolution) {
       return res.status(409).json({ error: 'File conflict detected', conflicts });
     }
 
-    const data = await files.moveItems(sources, destinationDir, resolution);
+    const data = await files.moveItems(sources, normDest, strategy);
+
+    auditLogger.logEvent({
+      action: 'FILE_MOVE',
+      user: req.user?.username || 'root',
+      ip: req.clientIp || req.ip,
+      userAgent: req.headers['user-agent'],
+      targetResource: normDest,
+      payload: { sources, destination: normDest, conflictStrategy: strategy }
+    });
+
     res.json(data);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -543,7 +615,47 @@ router.get('/mounts', (req, res) => {
   }
 });
 
-// 16. Search (Filename and Content Grep)
+// 16. Search (Filename and Content Search)
+router.get('/search', async (req, res) => {
+  try {
+    const rawPath = typeof req.query.path === 'string' ? req.query.path : '/';
+    const query = typeof req.query.query === 'string' ? req.query.query.trim() : '';
+
+    if (!query) {
+      return res.status(400).json({ error: 'query parameter is required and cannot be empty.' });
+    }
+    if (query.includes('\0') || rawPath.includes('\0')) {
+      return res.status(400).json({ error: 'Null byte injection detected in path or query.' });
+    }
+    if (rawPath.includes('..')) {
+      return res.status(403).json({ error: 'Path traversal forbidden: relative parent traversal ("..") is blocked.' });
+    }
+
+    const normPath = files.sanitizePath(rawPath);
+    if (normPath === '/etc/shadow' || normPath === '/etc/gshadow') {
+      return res.status(403).json({ error: 'Access to system authentication files is strictly forbidden.' });
+    }
+
+    const isRecursive = req.query.recursive === 'true' || req.query.recursive === true;
+    const isContent = req.query.content === 'true' || req.query.content === true;
+
+    const items = await files.searchFiles(normPath, query, {
+      recursive: isRecursive,
+      content: isContent,
+      maxResults: 200,
+      timeoutMs: 5000
+    });
+
+    res.json({
+      currentPath: normPath,
+      items,
+      totalCount: items.length
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.post('/search', async (req, res) => {
   try {
     const { baseDir, query, contentSearch, isRegex, maxResults } = req.body;

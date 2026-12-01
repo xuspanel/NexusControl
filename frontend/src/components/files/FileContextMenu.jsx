@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   FileText,
   Folder,
@@ -86,13 +86,38 @@ export default function FileContextMenu({
   const clipboardCount = (clipboard?.items || clipboard?.files || []).length;
   const clipboardAction = clipboard?.mode === 'cut' ? 'Move' : 'Paste';
 
-  // Desktop positioning
-  const style = !isMobile
-    ? {
-        left: Math.min(x, window.innerWidth - 230),
-        top: Math.min(y, window.innerHeight - 380)
-      }
-    : undefined;
+  // Desktop Viewport-Aware Positioning
+  const [coords, setCoords] = useState({ left: x, top: y });
+
+  useLayoutEffect(() => {
+    if (isMobile || !menuRef.current) return;
+    const menuEl = menuRef.current;
+    const menuWidth = menuEl.offsetWidth || 240;
+    const menuHeight = menuEl.offsetHeight || 380;
+    const margin = 12;
+
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+
+    let adjustedLeft = x;
+    let adjustedTop = y;
+
+    // Flip left if overflowing right edge
+    if (x + menuWidth > viewportWidth - margin) {
+      adjustedLeft = x - menuWidth;
+    }
+    // Clamp left to viewport margin
+    adjustedLeft = Math.max(margin, Math.min(adjustedLeft, viewportWidth - menuWidth - margin));
+
+    // Flip up if overflowing bottom edge
+    if (y + menuHeight > viewportHeight - margin) {
+      adjustedTop = y - menuHeight;
+    }
+    // Clamp top to viewport margin
+    adjustedTop = Math.max(margin, Math.min(adjustedTop, viewportHeight - menuHeight - margin));
+
+    setCoords({ left: adjustedLeft, top: adjustedTop });
+  }, [x, y, isMobile]);
 
   // Render Action Content (shared between Desktop popup and Mobile Bottom Sheet)
   const renderActions = () => (
@@ -473,8 +498,8 @@ export default function FileContextMenu({
   return (
     <div
       ref={menuRef}
-      style={style}
-      className="fixed z-50 w-60 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-lg shadow-2xl py-1.5 text-xs text-zinc-800 dark:text-zinc-200 select-none animate-in fade-in zoom-in-95 duration-100 font-sans"
+      style={{ left: coords.left, top: coords.top }}
+      className="fixed z-50 w-60 max-h-[calc(100vh-24px)] overflow-y-auto bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-lg shadow-2xl py-1.5 text-xs text-zinc-800 dark:text-zinc-200 select-none animate-in fade-in zoom-in-95 duration-100 font-sans [scrollbar-width:thin] [scrollbar-color:rgba(155,155,155,0.4)_transparent]"
     >
       {renderActions()}
     </div>

@@ -1,7 +1,11 @@
 const request = require('supertest');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const net = require('node:net');
+const https = require('node:https');
+const childProcess = require('node:child_process');
+const { EventEmitter } = require('node:events');
 const { app } = require('../server');
 const vhostEngine = require('../vhostEngine');
 const portInspector = require('../portInspector');
@@ -100,14 +104,19 @@ describe('Enterprise Nginx vHost & Domain Manager Integration', () => {
 
   describe('Pre-Flight DNS Check & REST Endpoints', () => {
     test('GET /api/vhosts/dns-check/:domain verifies domain A-records', async () => {
-      const res = await request(app)
-        .get('/api/vhosts/dns-check/example.com')
-        .set(authHeader);
+      const ipSpy = jest.spyOn(vhostEngine, 'getServerPublicIpv4').mockResolvedValue('203.0.113.10');
+      try {
+        const res = await request(app)
+          .get('/api/vhosts/dns-check/example.com')
+          .set(authHeader);
 
-      expect(res.status).toBe(200);
-      expect(res.body).toHaveProperty('domain', 'example.com');
-      expect(res.body).toHaveProperty('expectedIp', vhostEngine.PUBLIC_IP);
-      expect(res.body).toHaveProperty('matches');
+        expect(res.status).toBe(200);
+        expect(res.body).toHaveProperty('domain', 'example.com');
+        expect(res.body).toHaveProperty('expectedIp', '203.0.113.10');
+        expect(res.body).toHaveProperty('matches');
+      } finally {
+        ipSpy.mockRestore();
+      }
     });
 
     test('GET /api/vhosts lists managed virtual hosts and SSL metadata', async () => {
@@ -349,6 +358,115 @@ describe('Enterprise Nginx vHost & Domain Manager Integration', () => {
       expect(template).toContain('server_name auto-port.example.com;');
 
       spy.mockRestore();
+    });
+  });
+
+  describe('Portability & Brownfield Compatibility (v1.15.4)', () => {
+    const originalEnvIp = process.env.SERVER_PUBLIC_IP;
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+      vhostEngine.clearPublicIpCache();
+      if (originalEnvIp === undefined) {
+        delete process.env.SERVER_PUBLIC_IP;
+      } else {
+        process.env.SERVER_PUBLIC_IP = originalEnvIp;
+      }
+    });
+
+    test('getServerPublicIpv4 respects SERVER_PUBLIC_IP env var and never falls back to hardcoded IP', async () => {
+      process.env.SERVER_PUBLIC_IP = '198.51.100.42';
+      const ip = await vhostEngine.getServerPublicIpv4();
+      expect(ip).toBe('198.51.100.42');
+
+      // When env var is unset and HTTPS endpoints fail, falls back to os.networkInterfaces() or null (never 132.145.70.205)
+      delete process.env.SERVER_PUBLIC_IP;
+      vhostEngine.clearPublicIpCache();
+
+      jest.spyOn(https, 'get').mockImplementation(() => {
+        const req = new EventEmitter();
+        req.destroy = jest.fn();
+        process.nextTick(() => req.emit('error', new Error('offline')));
+        return req;
+      });
+      jest.spyOn(os, 'networkInterfaces').mockReturnValue({
+        lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+        eth0: [{ address: '203.0.113.55', family: 'IPv4', internal: false }]
+      });
+
+      const ifaceIp = await vhostEngine.getServerPublicIpv4({ bypassCache: true });
+      expect(ifaceIp).toBe('203.0.113.55');
+      expect(ifaceIp).not.toBe('132.145.70.205');
+
+      // When no external interface exists either, returns null cleanly
+      jest.spyOn(os, 'networkInterfaces').mockReturnValue({
+        lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }]
+      });
+      const noneIp = await vhostEngine.getServerPublicIpv4({ bypassCache: true });
+      expect(noneIp).toBeNull();
+    });
+
+    test('detectIpSpecificNginxListen detects brownfield IP-specific listen directives and omits them on clean servers', () => {
+      const brownfieldDir = path.join(testDir, 'brownfield_conf');
+      const cleanDir = path.join(testDir, 'clean_conf');
+      fs.mkdirSync(brownfieldDir, { recursive: true });
+      fs.mkdirSync(cleanDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(brownfieldDir, 'legacy.conf'),
+        'server {\n  listen 203.0.113.77:80;\n  server_name legacy.example.com;\n}\n',
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(cleanDir, 'standard.conf'),
+        'server {\n  listen 80;\n  listen [::]:80;\n  server_name clean.example.com;\n}\n',
+        'utf8'
+      );
+
+      expect(vhostEngine.detectIpSpecificNginxListen('203.0.113.77', brownfieldDir)).toBe(true);
+      expect(vhostEngine.detectIpSpecificNginxListen('203.0.113.77', cleanDir)).toBe(false);
+    });
+
+    test('createOrUpdateVHost and enableSsl emit IP-specific listens only on brownfield hosts', async () => {
+      const domain = 'brownfield-v1154.example.com';
+      const targetConf = path.join(vhostEngine.NGINX_CONF_DIR, `nexus_vhost_${domain}.conf`);
+
+      jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
+        const callback = typeof opts === 'function' ? opts : cb;
+        callback(null, 'syntax is ok', '');
+      });
+      jest.spyOn(vhostEngine, 'getServerPublicIpv4').mockResolvedValue('203.0.113.88');
+
+      try {
+        // 1. Clean server (no IP-specific listens detected)
+        jest.spyOn(vhostEngine, 'detectIpSpecificNginxListen').mockReturnValue(false);
+        await vhostEngine.createOrUpdateVHost(domain, {
+          type: 'proxy',
+          target: 'http://127.0.0.1:9001'
+        });
+
+        let written = fs.readFileSync(targetConf, 'utf8');
+        expect(written).toContain('listen 80;');
+        expect(written).toContain('listen [::]:80;');
+        expect(written).not.toContain('listen 203.0.113.88:80;');
+
+        // 2. Brownfield server (existing IP-specific listens detected) -> create & enableSsl emit IP-specific binds
+        jest.spyOn(vhostEngine, 'detectIpSpecificNginxListen').mockReturnValue(true);
+        await vhostEngine.enableSsl(domain, {
+          certPath: '/etc/letsencrypt/live/test/fullchain.pem',
+          keyPath: '/etc/letsencrypt/live/test/privkey.pem'
+        });
+
+        written = fs.readFileSync(targetConf, 'utf8');
+        expect(written).toContain('listen 80;');
+        expect(written).toContain('listen 203.0.113.88:80;');
+        expect(written).toContain('listen [::]:80;');
+        expect(written).toContain('listen 443 ssl;');
+        expect(written).toContain('listen 203.0.113.88:443 ssl;');
+        expect(written).toContain('listen [::]:443 ssl;');
+      } finally {
+        if (fs.existsSync(targetConf)) fs.unlinkSync(targetConf);
+      }
     });
   });
 });

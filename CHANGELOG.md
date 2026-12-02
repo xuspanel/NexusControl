@@ -5,6 +5,13 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.15.4] - 2026-12-02
+
+### Fixed
+- **Dynamic Public IPv4 Detection (`backend/vhostEngine.js`):** Removed the hardcoded `'132.145.70.205'` fallback IP and implemented async cached `getServerPublicIpv4()` (respects `SERVER_PUBLIC_IP`, 15-minute TTL cache, IPv4-forced `https.get({ family: 4, timeout: 3000 })` against `api.ipify.org` / `ifconfig.me/ip`, and `os.networkInterfaces()` external IPv4 fallback). Updated `verifyDnsRecord` and SSL pre-flight checks to use dynamic IPv4 resolution.
+- **Brownfield Nginx IP-Specific `listen` Compatibility (`backend/vhostEngine.js`):** Added `detectIpSpecificNginxListen(publicIp)` scanning active `.conf` files for explicit `listen <publicIp>:80` / `:443` binds. On brownfield servers, `createOrUpdateVHost`, `enableSsl`, and `disableSsl` emit `listen <publicIp>:80;` and `listen <publicIp>:443 ssl;` alongside wildcard binds, while leaving clean servers unchanged.
+- **Dynamic MariaDB/MySQL Port & `skip-networking` Pre-Flight (`backend/appHubEngine.js`, `backend/mysqlEngine.js`):** Added `detectMysqlRuntimeConfig()` checking `MYSQL_PORT` and querying `mariadb`/`mysql` for `port` and `skip_networking`. Rejects `skip_networking=ON` immediately with a clear diagnostic error instead of raw `ECONNREFUSED`, and propagates custom ports consistently across firewall rules, TCP readiness probes, host pool connections, and container environment variables.
+
 ## [v1.15.3] - 2026-12-01
 
 ### Added & Fixed

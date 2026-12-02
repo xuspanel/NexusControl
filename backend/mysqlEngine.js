@@ -40,8 +40,24 @@ function validateIdentifier(name) {
 /**
  * Parses MySQL / MariaDB connection URI from process.env or initializes fallback.
  */
-function getSuperUri() {
-  return process.env.MYSQL_SUPER_URI || 'mysql://nexuscontrol:nexus_pass_123@127.0.0.1:3306/mysql';
+function getSuperUri(customPort = null) {
+  const envPort = parseInt(process.env.MYSQL_PORT || '', 10);
+  const explicitPort = customPort && Number.isInteger(Number(customPort)) && Number(customPort) > 0
+    ? Number(customPort)
+    : (Number.isInteger(envPort) && envPort > 0 ? envPort : null);
+
+  const baseUri = process.env.MYSQL_SUPER_URI || `mysql://nexuscontrol:nexus_pass_123@127.0.0.1:${explicitPort || 3306}/mysql`;
+  if (!explicitPort) return baseUri;
+
+  try {
+    const parsed = new URL(baseUri);
+    if (customPort || !parsed.port || parsed.port === '3306') {
+      parsed.port = String(explicitPort);
+    }
+    return parsed.toString();
+  } catch {
+    return baseUri;
+  }
 }
 
 /**
@@ -117,9 +133,26 @@ function initMysqlSuperuser() {
 }
 
 /**
- * Returns default system connection pool.
+ * Returns default system connection pool (optionally pinned to a dynamically detected port).
  */
-function getPool() {
+function getPool(customPort = null) {
+  if (customPort && Number.isInteger(Number(customPort)) && Number(customPort) > 0) {
+    const portKey = `__port_${Number(customPort)}`;
+    if (!dbPools.has(portKey)) {
+      const uri = getSuperUri(Number(customPort));
+      const pool = mysql.createPool({
+        uri,
+        waitForConnections: true,
+        connectionLimit: 10,
+        queueLimit: 0,
+        enableKeepAlive: true,
+        keepAliveInitialDelay: 0
+      });
+      dbPools.set(portKey, pool);
+    }
+    return dbPools.get(portKey);
+  }
+
   if (!defaultPool) {
     const uri = getSuperUri();
     defaultPool = mysql.createPool({

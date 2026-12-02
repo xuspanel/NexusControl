@@ -1,19 +1,187 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
+const https = require('node:https');
 const dns = require('node:dns').promises;
 const crypto = require('node:crypto');
-const { execFile } = require('node:child_process');
-const util = require('node:util');
+const childProcess = require('node:child_process');
 
-const execFileAsync = util.promisify(execFile);
+function execFileAsync(cmd, args, opts = {}) {
+  return new Promise((resolve, reject) => {
+    childProcess.execFile(cmd, args, opts, (err, stdout, stderr) => {
+      if (err) {
+        if (stdout !== undefined && err.stdout === undefined) err.stdout = stdout;
+        if (stderr !== undefined && err.stderr === undefined) err.stderr = stderr;
+        return reject(err);
+      }
+      resolve({ stdout: stdout || '', stderr: stderr || '' });
+    });
+  });
+}
 
 const NGINX_CONF_DIR = process.env.NGINX_CONF_DIR || '/etc/nginx/conf.d';
 const TMP_STAGE_FILE = process.env.TMP_STAGE_FILE || '/tmp/nexus_vhost_stage.conf';
-const PUBLIC_IP = process.env.SERVER_PUBLIC_IP || '132.145.70.205';
 const SIGNATURE_HEADER = '# Managed by NexusControl - Do Not Edit Manually Outside UI';
+
+// Dynamic IPv4 Cache (15-minute TTL, zero hardcoded personal IPs)
+const PUBLIC_IP_CACHE_TTL_MS = 15 * 60 * 1000;
+let cachedPublicIpv4 = null;
+let cachedPublicIpv4At = 0;
 
 // RFC-compliant domain validation regex
 const DOMAIN_REGEX = /^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/;
+
+/**
+ * Strictly validate an IPv4 address string
+ */
+function isValidIpv4(ip) {
+  if (!ip || typeof ip !== 'string') return false;
+  const trimmed = ip.trim();
+  const parts = trimmed.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    if (part.length > 1 && part.startsWith('0')) return false;
+    const num = Number(part);
+    return num >= 0 && num <= 255;
+  });
+}
+
+/**
+ * Fetch plain-text IPv4 from a lightweight HTTPS endpoint using family: 4
+ */
+function fetchIpv4FromEndpoint(url, timeoutMs = 3000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+
+    try {
+      const req = https.get(url, { family: 4, timeout: timeoutMs }, (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          return done(null);
+        }
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+          if (body.length > 128) {
+            req.destroy();
+            done(null);
+          }
+        });
+        res.on('end', () => {
+          const candidate = body.trim();
+          done(isValidIpv4(candidate) ? candidate : null);
+        });
+      });
+
+      req.on('timeout', () => {
+        req.destroy();
+        done(null);
+      });
+      req.on('error', () => done(null));
+    } catch (_) {
+      done(null);
+    }
+  });
+}
+
+/**
+ * Dynamically resolve the host's public IPv4 address:
+ * 1. process.env.SERVER_PUBLIC_IP (if valid IPv4)
+ * 2. 15-minute in-memory cache
+ * 3. Native https.get with { family: 4, timeout: 3000 } to api.ipify.org -> fallback ifconfig.me/ip
+ * 4. First external non-internal IPv4 address from os.networkInterfaces(), or null
+ */
+async function getServerPublicIpv4(options = {}) {
+  const envIp = (process.env.SERVER_PUBLIC_IP || '').trim();
+  if (isValidIpv4(envIp)) {
+    return envIp;
+  }
+
+  if (
+    !options.bypassCache &&
+    cachedPublicIpv4 &&
+    Date.now() - cachedPublicIpv4At < PUBLIC_IP_CACHE_TTL_MS
+  ) {
+    return cachedPublicIpv4;
+  }
+
+  // Try IPv4-forced public IP discovery endpoints
+  const endpoints = ['https://api.ipify.org', 'https://ifconfig.me/ip'];
+  for (const endpoint of endpoints) {
+    const detected = await fetchIpv4FromEndpoint(endpoint, 3000);
+    if (detected) {
+      cachedPublicIpv4 = detected;
+      cachedPublicIpv4At = Date.now();
+      return detected;
+    }
+  }
+
+  // Final fallback: external non-internal IPv4 interface
+  try {
+    const interfaces = os.networkInterfaces();
+    for (const ifaceList of Object.values(interfaces || {})) {
+      if (!Array.isArray(ifaceList)) continue;
+      for (const addr of ifaceList) {
+        if (!addr || addr.internal) continue;
+        const isV4 = addr.family === 'IPv4' || addr.family === 4;
+        if (isV4 && isValidIpv4(addr.address)) {
+          cachedPublicIpv4 = addr.address;
+          cachedPublicIpv4At = Date.now();
+          return addr.address;
+        }
+      }
+    }
+  } catch (_) {}
+
+  return null;
+}
+
+/**
+ * Reset in-memory public IPv4 cache (useful for testing / IP rotation)
+ */
+function clearPublicIpCache() {
+  cachedPublicIpv4 = null;
+  cachedPublicIpv4At = 0;
+}
+
+/**
+ * Detect brownfield Nginx setups where active config files bind explicitly to `<publicIp>:80` or `<publicIp>:443`.
+ */
+function detectIpSpecificNginxListen(publicIp, confDir = NGINX_CONF_DIR) {
+  if (!isValidIpv4(publicIp) || !confDir || !fs.existsSync(confDir)) {
+    return false;
+  }
+
+  const escapedIp = publicIp.replace(/\./g, '\\.');
+  const listenRegex = new RegExp(`^\\s*listen\\s+${escapedIp}:(80|443)\\b`, 'm');
+
+  try {
+    const files = fs.readdirSync(confDir);
+    for (const file of files) {
+      if (!file.endsWith('.conf')) continue;
+      if (file.startsWith('nexus_vhost_stage_')) continue;
+
+      const fullPath = path.join(confDir, file);
+      try {
+        const stat = fs.statSync(fullPath);
+        if (!stat.isFile()) continue;
+        const content = fs.readFileSync(fullPath, 'utf8');
+        if (listenRegex.test(content)) {
+          return true;
+        }
+      } catch (_) {}
+    }
+  } catch (_) {}
+
+  return false;
+}
 
 /**
  * Validate input domain name strictly
@@ -80,8 +248,17 @@ function renderVHostTemplate(domain, config = {}) {
     proxyConnectTimeout,
     proxySendTimeout,
     proxyReadTimeout,
-    proxyRequestBuffering
+    proxyRequestBuffering,
+    ipSpecificListenIp = null
   } = config;
+
+  const listenIp = isValidIpv4(ipSpecificListenIp) ? ipSpecificListenIp.trim() : null;
+  const httpListenBlock = listenIp
+    ? `    listen 80;\n    listen ${listenIp}:80;\n    listen [::]:80;`
+    : `    listen 80;\n    listen [::]:80;`;
+  const httpsListenBlock = listenIp
+    ? `    listen 443 ssl;\n    listen ${listenIp}:443 ssl;\n    listen [::]:443 ssl;`
+    : `    listen 443 ssl;\n    listen [::]:443 ssl;`;
 
   const resolvedAppTemplate = (appTemplate || appId || '').toString().trim().toLowerCase() || null;
   const isAppProfile = Boolean(resolvedAppTemplate);
@@ -164,8 +341,7 @@ function renderVHostTemplate(domain, config = {}) {
 ${metadataComment}
 
 server {
-    listen 80;
-    listen [::]:80;
+${httpListenBlock}
     server_name ${domain};
 
     # Let's Encrypt ACME HTTP-01 Challenge Directory (exempt from regex dotfile filters & IP restrictions)
@@ -180,8 +356,7 @@ server {
 }
 
 server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
+${httpsListenBlock}
     http2 on;
     server_name ${domain};
 
@@ -210,8 +385,7 @@ ${mainLocation}
 ${metadataComment}
 
 server {
-    listen 80;
-    listen [::]:80;
+${httpListenBlock}
     server_name ${domain};
 
     # Let's Encrypt ACME HTTP-01 Challenge Directory (exempt from regex dotfile filters & IP restrictions)
@@ -272,7 +446,21 @@ async function createOrUpdateVHost(domain, config = {}) {
     }
   }
 
-  const content = renderVHostTemplate(cleanDomain, config);
+  // Brownfield compatibility: detect if existing Nginx vHosts use IP-specific listens (<publicIp>:80 / :443)
+  let ipSpecificListenIp = config.ipSpecificListenIp;
+  if (ipSpecificListenIp === undefined) {
+    const publicIp = await module.exports.getServerPublicIpv4();
+    if (publicIp && module.exports.detectIpSpecificNginxListen(publicIp, NGINX_CONF_DIR)) {
+      ipSpecificListenIp = publicIp;
+    } else {
+      ipSpecificListenIp = null;
+    }
+  }
+
+  const content = renderVHostTemplate(cleanDomain, {
+    ...config,
+    ipSpecificListenIp
+  });
 
   const targetConf = path.join(NGINX_CONF_DIR, `nexus_vhost_${cleanDomain}.conf`);
   const disabledConf = path.join(NGINX_CONF_DIR, `nexus_vhost_${cleanDomain}.conf.disabled`);
@@ -751,7 +939,7 @@ function listVHosts() {
 }
 
 /**
- * Preflight DNS A-record verification
+ * Preflight DNS A-record verification using dynamic IPv4 detection
  */
 async function verifyDnsRecord(domain) {
   const cleanDomain = String(domain || '').trim().toLowerCase();
@@ -759,23 +947,36 @@ async function verifyDnsRecord(domain) {
     return { valid: false, error: 'Invalid domain syntax' };
   }
 
+  const expectedIp = await module.exports.getServerPublicIpv4();
+
   try {
     const addresses = await dns.resolve4(cleanDomain);
-    const matches = addresses.includes(PUBLIC_IP);
+    if (!expectedIp) {
+      return {
+        domain: cleanDomain,
+        resolved: true,
+        addresses,
+        expectedIp: null,
+        matches: false,
+        warning: `Domain DNS resolves to [${addresses.join(', ')}], but the server's public IPv4 could not be determined automatically. Set SERVER_PUBLIC_IP if needed.`
+      };
+    }
+
+    const matches = addresses.includes(expectedIp);
     return {
       domain: cleanDomain,
       resolved: true,
       addresses,
-      expectedIp: PUBLIC_IP,
+      expectedIp,
       matches,
-      warning: matches ? null : `Domain DNS resolves to [${addresses.join(', ')}], which does not match server IP ${PUBLIC_IP}. Let's Encrypt challenge may fail.`
+      warning: matches ? null : `Domain DNS resolves to [${addresses.join(', ')}], which does not match server IP ${expectedIp}. Let's Encrypt challenge may fail.`
     };
   } catch (err) {
     return {
       domain: cleanDomain,
       resolved: false,
       addresses: [],
-      expectedIp: PUBLIC_IP,
+      expectedIp,
       matches: false,
       warning: `DNS lookup failed (${err.code || err.message}). Domain does not appear to be pointing to this server yet.`
     };
@@ -799,7 +1000,7 @@ async function issueSslCertificate(domain, email, options = {}) {
   // Pre-flight DNS check
   const dnsCheck = await verifyDnsRecord(cleanDomain);
   if (!dnsCheck.matches && !options.force) {
-    const err = new Error(dnsCheck.warning || `DNS A record for ${cleanDomain} does not point to ${PUBLIC_IP}`);
+    const err = new Error(dnsCheck.warning || `DNS A record for ${cleanDomain} does not point to ${dnsCheck.expectedIp || 'this server'}`);
     err.dnsCheck = dnsCheck;
     err.isDnsWarning = true;
     throw err;
@@ -876,10 +1077,15 @@ async function disableSsl(domain) {
 
 module.exports = {
   isValidDomain,
+  isValidIpv4,
+  getServerPublicIpv4,
+  clearPublicIpCache,
+  detectIpSpecificNginxListen,
   renderVHostTemplate,
   findVHostFile,
   vhostExists,
   createOrUpdateVHost,
+  createVHost: createOrUpdateVHost,
   toggleVHost,
   deleteVHost,
   getVHostConfig,
@@ -894,6 +1100,5 @@ module.exports = {
   SIGNATURE_HEADER,
   NGINX_CONF_DIR,
   TMP_STAGE_FILE,
-  PUBLIC_IP,
   DOMAIN_REGEX
 };

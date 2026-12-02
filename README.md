@@ -5,7 +5,7 @@
 [![Architecture](https://img.shields.io/badge/Arch-x86__64%20%7C%20aarch64-8957e5?style=flat-square)](https://github.com/xuspanel/NexusControl)
 [![Memory Footprint](https://img.shields.io/badge/Memory%20Footprint-~35MB%20RAM-emerald?style=flat-square)](https://github.com/xuspanel/NexusControl)
 [![WireGuard](https://img.shields.io/badge/VPN-Zero%20Trust%20WireGuard-88171a?style=flat-square&logo=wireguard)](https://www.wireguard.com/)
-[![Tests](https://img.shields.io/badge/Test%20Suites-20%20Passed%20%7C%20261%20Tests-success?style=flat-square)](https://github.com/xuspanel/NexusControl)
+[![Tests](https://img.shields.io/badge/Test%20Suites-20%20Passed%20%7C%20266%20Tests-success?style=flat-square)](https://github.com/xuspanel/NexusControl)
 
 **NexusControl** is an ultra-lightweight, zero-bloat, enterprise-grade Linux VPS control plane, monitoring platform, and operations engine. Built directly on native Linux kernel primitives and modern Node.js v22 APIs, NexusControl delivers real-time host telemetry, zero-trust WireGuard mesh VPN management, fine-grained access control (FGAC), Docker socket orchestration, atomic Nginx virtual host management, cryptographic audit logging, streaming disaster recovery, and in-browser root terminals with tmux-style session persistence.
 

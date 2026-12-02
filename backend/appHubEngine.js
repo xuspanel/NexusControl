@@ -481,6 +481,58 @@ function probeTcpPort(host, port, timeoutMs = 3000) {
 }
 
 /**
+ * Detect active MariaDB/MySQL TCP port and whether skip-networking is enabled.
+ * Checks process.env.MYSQL_PORT and queries `mariadb` (fallback `mysql`) for
+ * `port` and `skip_networking` variables (falling back to port 3306).
+ */
+async function detectMysqlRuntimeConfig() {
+  const envPortRaw = parseInt(process.env.MYSQL_PORT || '', 10);
+  const envPort = Number.isInteger(envPortRaw) && envPortRaw > 0 && envPortRaw <= 65535 ? envPortRaw : null;
+
+  let queriedPort = null;
+  let skipNetworking = false;
+
+  const querySql = "SHOW VARIABLES WHERE Variable_name IN ('port', 'skip_networking');";
+  let stdout = '';
+
+  try {
+    const res = await execFileAsync('mariadb', ['-N', '-e', querySql], { timeout: 5000 });
+    stdout = res.stdout || '';
+  } catch (_) {
+    try {
+      const res = await execFileAsync('mysql', ['-N', '-e', querySql], { timeout: 5000 });
+      stdout = res.stdout || '';
+    } catch (_) {
+      // CLI unavailable or unreachable; fall back cleanly
+    }
+  }
+
+  if (stdout) {
+    for (const line of stdout.split('\n')) {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length < 2) continue;
+      const key = parts[0].toLowerCase();
+      const val = parts[1].trim();
+      if (key === 'skip_networking') {
+        if (['on', '1', 'true'].includes(val.toLowerCase())) {
+          skipNetworking = true;
+        }
+      } else if (key === 'port') {
+        const parsed = parseInt(val, 10);
+        if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+          queriedPort = parsed;
+        }
+      }
+    }
+  }
+
+  return {
+    port: envPort || queriedPort || 3306,
+    skipNetworking
+  };
+}
+
+/**
  * Ensure host MariaDB/MySQL or PostgreSQL is reachable from Docker bridge containers
  * across both Ubuntu (UFW) and AlmaLinux (firewalld).
  */
@@ -490,7 +542,18 @@ async function ensureDockerHostDbConnectivity(dbType) {
     return { ok: true, skipped: true };
   }
 
-  const port = normalizedType === 'postgres' || normalizedType === 'postgresql' ? 5432 : 3306;
+  let port = normalizedType === 'postgres' || normalizedType === 'postgresql' ? 5432 : 3306;
+
+  if (normalizedType === 'mysql' || normalizedType === 'mariadb') {
+    const mysqlRuntime = await module.exports.detectMysqlRuntimeConfig();
+    if (mysqlRuntime.skipNetworking) {
+      throw new Error(
+        'MariaDB/MySQL TCP networking is disabled (skip-networking=ON). Disable "skip-networking" in your MariaDB/MySQL configuration (e.g., /etc/my.cnf.d/ or /etc/mysql/) and restart the mariadb service before deploying database-backed apps.'
+      );
+    }
+    port = mysqlRuntime.port || 3306;
+  }
+
   const { gatewayIp, bridgeSubnet } = await resolveDockerBridgeGateway();
 
   // 1. Ensure OS-agnostic firewall allows docker0 -> DB port
@@ -818,8 +881,15 @@ async function installApp({
         throw new Error('MySQL / MariaDB is not installed on this server. Please install it first.');
       }
 
+      const mysqlRuntime = await module.exports.detectMysqlRuntimeConfig();
+      if (mysqlRuntime.skipNetworking) {
+        throw new Error(
+          'MariaDB/MySQL TCP networking is disabled (skip-networking=ON). Disable "skip-networking" in your MariaDB/MySQL configuration (e.g., /etc/my.cnf.d/ or /etc/mysql/) and restart the mariadb service before deploying database-backed apps.'
+        );
+      }
+
       mysqlEngine.initMysqlSuperuser();
-      const pool = mysqlEngine.getPool();
+      const pool = mysqlEngine.getPool(mysqlRuntime.port);
       if (!pool) {
         throw new Error('Could not establish connection to MySQL server.');
       }
@@ -853,7 +923,7 @@ async function installApp({
         name: dbName,
         user: dbUser,
         pass: dbPass,
-        host: '172.17.0.1:3306'
+        host: `172.17.0.1:${mysqlRuntime.port}`
       };
     } else if (catalogApp.requiredDb === 'postgres') {
       const pool = postgresEngine.getPool();
@@ -1215,6 +1285,7 @@ module.exports = {
   getInstalledAppByIdOrDomain,
   installApp,
   uninstallApp,
+  detectMysqlRuntimeConfig,
   ensureDockerHostDbConnectivity,
   resolveDockerBridgeGateway,
   ensureFirewallDockerBridgeRule,

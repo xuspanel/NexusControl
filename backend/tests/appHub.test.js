@@ -497,5 +497,64 @@ describe('Web Apps Hub (1-Click Installer) Test Suite', () => {
 
       expect(notFoundRes.status).toBe(404);
     });
+
+    test('ensureDockerHostDbConnectivity detects custom MariaDB port (3307) and uses it consistently', async () => {
+      const originalMysqlPort = process.env.MYSQL_PORT;
+      delete process.env.MYSQL_PORT;
+
+      const ufwCalls = [];
+      jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
+        const callback = typeof opts === 'function' ? opts : cb;
+        if (cmd === 'mariadb') {
+          return callback(null, 'port\t3307\nskip_networking\tOFF\n', '');
+        }
+        if (cmd === 'docker' && args[0] === 'network') {
+          return callback(null, '172.17.0.1 172.17.0.0/16\n', '');
+        }
+        if (cmd === 'ufw' && args[0] === 'status') {
+          return callback(null, 'Status: active\n22/tcp ALLOW Anywhere\n', '');
+        }
+        if (cmd === 'ufw' && args[0] === 'allow') {
+          ufwCalls.push(args);
+          return callback(null, 'Rule added\n', '');
+        }
+        if (cmd === 'ss') {
+          return callback(null, 'LISTEN 0 80 0.0.0.0:3307 0.0.0.0:*\n', '');
+        }
+        return callback(null, '', '');
+      });
+
+      const probeSpy = jest.spyOn(appHubEngine, 'probeTcpPort').mockResolvedValue(true);
+
+      try {
+        const res = await appHubEngine.ensureDockerHostDbConnectivity('mysql');
+        expect(res.ok).toBe(true);
+        expect(res.port).toBe(3307);
+        expect(res.gatewayIp).toBe('172.17.0.1');
+        expect(ufwCalls).toContainEqual(['allow', 'in', 'on', 'docker0', 'to', 'any', 'port', '3307', 'proto', 'tcp']);
+        expect(probeSpy).toHaveBeenCalledWith('172.17.0.1', 3307, 3000);
+      } finally {
+        if (originalMysqlPort !== undefined) {
+          process.env.MYSQL_PORT = originalMysqlPort;
+        }
+      }
+    });
+
+    test('ensureDockerHostDbConnectivity rejects skip_networking = ON with a clear diagnostic error', async () => {
+      jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
+        const callback = typeof opts === 'function' ? opts : cb;
+        if (cmd === 'mariadb') {
+          return callback(null, 'port\t3306\nskip_networking\tON\n', '');
+        }
+        return callback(null, '', '');
+      });
+
+      const probeSpy = jest.spyOn(appHubEngine, 'probeTcpPort');
+
+      await expect(appHubEngine.ensureDockerHostDbConnectivity('mysql'))
+        .rejects.toThrow(/skip-networking=ON/i);
+
+      expect(probeSpy).not.toHaveBeenCalled();
+    });
   });
 });

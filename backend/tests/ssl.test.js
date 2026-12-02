@@ -166,6 +166,9 @@ Congratulations, all renewals succeeded. The following certs have been renewed:
       let resolveExec;
       const execSpy = jest.spyOn(childProcess, 'execFile').mockImplementation((cmd, args, opts, cb) => {
         const callback = typeof opts === 'function' ? opts : cb;
+        if (cmd === '/bin/sh' && Array.isArray(args) && args.some(a => String(a).includes('ping'))) {
+          return callback(null, '64 bytes from 1.1.1.1: time=1.2 ms\n', '');
+        }
         if (cmd === 'certbot' && args && args[0] === 'renew') {
           resolveExec = () => callback(null, { stdout: 'Congratulations, all renewals succeeded.\n(success)', stderr: '' });
           return;

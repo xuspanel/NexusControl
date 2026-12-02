@@ -2,6 +2,7 @@ const express = require('express');
 const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const { spawn } = require('node:child_process');
 const multer = require('multer');
 const files = require('./files');
 const trash = require('./trash');
@@ -143,6 +144,88 @@ router.get('/list', async (req, res) => {
   }
 });
 
+// 1a. Item Stat / Details Metadata
+router.get('/stat', async (req, res) => {
+  try {
+    const targetPath = req.query.path;
+    if (!targetPath || typeof targetPath !== 'string' || !targetPath.trim()) {
+      return res.status(400).json({ error: 'path query parameter is required.' });
+    }
+    const data = await files.getItemStat(targetPath);
+    res.json(data);
+  } catch (err) {
+    if (err.code === 'ENOENT') {
+      return res.status(404).json({ error: 'File or directory not found.' });
+    }
+    if (err.code === 'EACCES' || err.code === 'EPERM') {
+      return res.status(403).json({ error: 'Permission denied reading metadata.' });
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 1a-2. On-Demand Folder Size Calculation (du -sb with 15s timeout & disconnect abort)
+router.get('/folder-size', async (req, res) => {
+  const targetPath = req.query.path;
+  if (!targetPath || typeof targetPath !== 'string' || !targetPath.trim()) {
+    return res.status(400).json({ error: 'path query parameter is required.' });
+  }
+
+  let activeChild = null;
+  let clearChildTimer = null;
+  let clientClosed = false;
+
+  const abortScan = () => {
+    if (res.writableEnded) return;
+    clientClosed = true;
+    if (clearChildTimer) clearChildTimer();
+    if (activeChild && !activeChild.killed) {
+      try {
+        activeChild.kill('SIGTERM');
+      } catch {}
+    }
+  };
+
+  req.on('aborted', abortScan);
+  res.on('close', abortScan);
+
+  try {
+    const data = await files.calculateFolderSize(targetPath, {
+      timeoutMs: 15000,
+      onChild: (child, clearTimerFn) => {
+        activeChild = child;
+        clearChildTimer = clearTimerFn;
+        if (clientClosed && !child.killed) {
+          try {
+            child.kill('SIGTERM');
+          } catch {}
+        }
+      }
+    });
+    if (!clientClosed && !res.headersSent) {
+      res.json(data);
+    }
+  } catch (err) {
+    if (clientClosed || res.headersSent) return;
+    if (err.code === 'ENOENT') {
+      return res.status(404).json({ error: 'Directory not found.' });
+    }
+    if (err.status === 400) {
+      return res.status(400).json({ error: err.message });
+    }
+    if (err.status === 408 || err.code === 'ETIMEDOUT') {
+      return res.status(408).json({ error: 'Folder is too large to calculate within 15s' });
+    }
+    if (err.code === 'EACCES' || err.code === 'EPERM') {
+      return res.status(403).json({ error: 'Permission denied calculating folder size.' });
+    }
+    res.status(500).json({ error: err.message });
+  } finally {
+    req.off('aborted', abortScan);
+    res.off('close', abortScan);
+  }
+});
+
 // 1b. Path Autocomplete (Directories only)
 router.get('/autocomplete', async (req, res) => {
   try {
@@ -245,6 +328,94 @@ router.get('/download', async (req, res) => {
   }
 });
 
+// 3c. Authenticated Batch Download (Streams .zip if zip binary available, otherwise .tar.gz)
+router.post('/download-batch', async (req, res) => {
+  try {
+    const { paths } = req.body || {};
+    if (!Array.isArray(paths) || paths.length === 0) {
+      return res.status(400).json({ error: 'paths array is required.' });
+    }
+
+    const normPaths = [];
+    for (const raw of paths) {
+      if (typeof raw !== 'string' || !raw.trim()) continue;
+      const norm = files.sanitizePath(raw);
+      await fsp.lstat(norm); // Verify existence before streaming
+      normPaths.push(norm);
+    }
+
+    if (normPaths.length === 0) {
+      return res.status(400).json({ error: 'No valid paths provided.' });
+    }
+
+    // Compute common parent directory
+    const dirSegmentsList = normPaths.map((p) => {
+      const parent = path.dirname(p);
+      return parent === '/' ? [] : parent.split('/').filter(Boolean);
+    });
+    let commonLen = dirSegmentsList[0].length;
+    for (let i = 1; i < dirSegmentsList.length; i++) {
+      let j = 0;
+      while (j < commonLen && j < dirSegmentsList[i].length && dirSegmentsList[i][j] === dirSegmentsList[0][j]) {
+        j++;
+      }
+      commonLen = j;
+    }
+    const commonParent = commonLen === 0 ? '/' : '/' + dirSegmentsList[0].slice(0, commonLen).join('/');
+    const relPaths = normPaths.map((p) => path.relative(commonParent, p) || path.basename(p));
+
+    const zipBin = ['/usr/bin/zip', '/bin/zip'].find((bin) => fs.existsSync(bin));
+    const useZip = Boolean(zipBin);
+    const baseName = normPaths.length === 1 ? path.basename(normPaths[0]) : `nexus-bundle-${normPaths.length}-items`;
+    const safeBase = baseName.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const filename = useZip ? `${safeBase}.zip` : `${safeBase}.tar.gz`;
+
+    res.setHeader('Content-Type', useZip ? 'application/zip' : 'application/gzip');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('X-Archive-Filename', filename);
+
+    const proc = useZip
+      ? spawn(zipBin, ['-q', '-r', '-', ...relPaths], { cwd: commonParent })
+      : spawn('tar', ['-czf', '-', ...relPaths], { cwd: commonParent });
+
+    proc.stdout.pipe(res);
+
+    let stderrBuf = '';
+    proc.stderr.on('data', (chunk) => {
+      if (stderrBuf.length < 2048) stderrBuf += chunk.toString();
+    });
+
+    proc.on('error', (err) => {
+      console.error('[BATCH DOWNLOAD SPAWN ERROR]', err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: err.message });
+      } else {
+        res.end();
+      }
+    });
+
+    proc.on('close', (code) => {
+      if (code !== 0 && !res.headersSent) {
+        res.status(500).json({ error: stderrBuf.trim() || `Archive stream failed (exit ${code})` });
+      }
+    });
+
+    req.on('close', () => {
+      if (!proc.killed) {
+        try { proc.kill('SIGTERM'); } catch {}
+      }
+    });
+  } catch (err) {
+    if (err.code === 'ENOENT') {
+      return res.status(404).json({ error: 'One or more selected items could not be found.' });
+    }
+    console.error('[BATCH DOWNLOAD ERROR]', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message });
+    }
+  }
+});
+
 // 4. Create empty file
 router.post('/create', async (req, res) => {
   try {
@@ -293,21 +464,36 @@ router.post('/duplicate', async (req, res) => {
   }
 });
 
-// 8. Chmod permissions
+// 8. Chmod permissions (supports single `path` or batch `paths` array)
 router.post('/chmod', async (req, res) => {
   try {
-    const { path: targetPath, mode, recursive } = req.body;
-    if (!targetPath || mode === undefined) return res.status(400).json({ error: 'path and mode are required.' });
-    const data = await files.chmodItem(targetPath, mode, !!recursive);
+    const { path: targetPath, paths, mode, recursive } = req.body || {};
+    const targetList = Array.isArray(paths) && paths.length > 0
+      ? paths.filter((p) => typeof p === 'string' && p.trim())
+      : (targetPath ? [targetPath] : []);
+
+    if (targetList.length === 0 || mode === undefined) {
+      return res.status(400).json({ error: 'path (or paths array) and mode are required.' });
+    }
+
+    const results = [];
+    for (const p of targetList) {
+      results.push(await files.chmodItem(p, mode, !!recursive));
+    }
+
     auditLogger.logEvent({
       action: 'FILE_CHMOD',
       user: req.user?.username || 'root',
       ip: req.clientIp || req.ip,
       userAgent: req.headers['user-agent'],
-      targetResource: targetPath,
-      payload: { mode, recursive: !!recursive }
+      targetResource: targetList.join(', '),
+      payload: { mode, recursive: !!recursive, count: targetList.length }
     });
-    res.json(data);
+
+    if (targetList.length === 1 && !Array.isArray(paths)) {
+      return res.json(results[0]);
+    }
+    res.json({ success: true, count: results.length, results });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

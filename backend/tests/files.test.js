@@ -322,4 +322,166 @@ describe('Files Manager & Path Traversal Guardrails', () => {
       expect(res.body.error).toContain('Cannot move');
     });
   });
+
+  describe('File Stat Details, Batch Chmod & Batch Download APIs', () => {
+    const statTestDir = path.join(sandboxedDir, 'stat_suite');
+    const sampleFile = path.join(statTestDir, 'sample.txt');
+    const secondFile = path.join(statTestDir, 'second.txt');
+    const sampleLink = path.join(statTestDir, 'sample_link');
+
+    beforeAll(() => {
+      fs.mkdirSync(statTestDir, { recursive: true });
+      fs.writeFileSync(sampleFile, 'Hello NexusControl Stat!', { mode: 0o644 });
+      fs.writeFileSync(secondFile, 'Second file contents', { mode: 0o644 });
+      try {
+        fs.symlinkSync(sampleFile, sampleLink);
+      } catch {}
+    });
+
+    afterAll(() => {
+      try {
+        if (fs.existsSync(statTestDir)) {
+          fs.rmSync(statTestDir, { recursive: true, force: true });
+        }
+      } catch {}
+    });
+
+    test('GET /api/files/stat returns detailed metadata for a regular file', async () => {
+      const res = await request(app)
+        .get('/api/files/stat')
+        .query({ path: sampleFile })
+        .set(authHeader);
+
+      expect(res.status).toBe(200);
+      expect(res.body.name).toBe('sample.txt');
+      expect(res.body.path).toBe(sampleFile);
+      expect(res.body.type).toBe('File');
+      expect(res.body.isFile).toBe(true);
+      expect(res.body.isDirectory).toBe(false);
+      expect(res.body.isSymbolicLink).toBe(false);
+      expect(res.body.size).toBe(Buffer.byteLength('Hello NexusControl Stat!'));
+      expect(res.body.octalMode).toBe('0644');
+      expect(res.body.permissions).toMatch(/^-rw-r--r--$/);
+      expect(typeof res.body.uid).toBe('number');
+      expect(typeof res.body.gid).toBe('number');
+      expect(res.body.owner).toBeTruthy();
+      expect(res.body.group).toBeTruthy();
+      expect(res.body.mtime).toBeTruthy();
+      expect(res.body.atime).toBeTruthy();
+    });
+
+    test('GET /api/files/stat returns Directory metadata', async () => {
+      const res = await request(app)
+        .get('/api/files/stat')
+        .query({ path: statTestDir })
+        .set(authHeader);
+
+      expect(res.status).toBe(200);
+      expect(res.body.type).toBe('Directory');
+      expect(res.body.isDirectory).toBe(true);
+    });
+
+    test('GET /api/files/stat preserves symlink info and target via lstat', async () => {
+      const res = await request(app)
+        .get('/api/files/stat')
+        .query({ path: sampleLink })
+        .set(authHeader);
+
+      expect(res.status).toBe(200);
+      expect(res.body.type).toBe('Symlink');
+      expect(res.body.isSymbolicLink).toBe(true);
+      expect(res.body.symlinkTarget).toBe(sampleFile);
+    });
+
+    test('GET /api/files/stat rejects traversal with 403 and missing path with 404/400', async () => {
+      const resTrav = await request(app)
+        .get('/api/files/stat')
+        .query({ path: '../../etc/passwd' })
+        .set(authHeader);
+      expect(resTrav.status).toBe(403);
+
+      const resMissing = await request(app)
+        .get('/api/files/stat')
+        .query({ path: path.join(statTestDir, 'does_not_exist.txt') })
+        .set(authHeader);
+      expect(resMissing.status).toBe(404);
+
+      const resBad = await request(app)
+        .get('/api/files/stat')
+        .set(authHeader);
+      expect(resBad.status).toBe(400);
+    });
+
+    test('POST /api/files/chmod supports batch paths array', async () => {
+      const res = await request(app)
+        .post('/api/files/chmod')
+        .set(authHeader)
+        .send({ paths: [sampleFile, secondFile], mode: '755', recursive: false });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.count).toBe(2);
+      expect(fs.statSync(sampleFile).mode & 0o777).toBe(0o755);
+      expect(fs.statSync(secondFile).mode & 0o777).toBe(0o755);
+    });
+
+    test('POST /api/files/download-batch streams a downloadable archive bundle', async () => {
+      const res = await request(app)
+        .post('/api/files/download-batch')
+        .set(authHeader)
+        .send({ paths: [sampleFile, secondFile] });
+
+      expect(res.status).toBe(200);
+      expect(res.headers['content-disposition']).toContain('attachment; filename=');
+      expect(
+        res.headers['content-type'].includes('application/zip') ||
+        res.headers['content-type'].includes('application/gzip')
+      ).toBe(true);
+      expect(res.body || res.text).toBeTruthy();
+    });
+
+    test('GET /api/files/folder-size returns byte count and formatted size for a valid directory', async () => {
+      const res = await request(app)
+        .get('/api/files/folder-size')
+        .query({ path: statTestDir })
+        .set(authHeader);
+
+      expect(res.status).toBe(200);
+      expect(res.body.path).toBe(statTestDir);
+      expect(typeof res.body.bytes).toBe('number');
+      expect(res.body.bytes).toBeGreaterThan(0);
+      expect(typeof res.body.formatted).toBe('string');
+      expect(res.body.formatted).toMatch(/\d+(\.\d+)?\s+(B|KB|MB|GB|TB|PB)/);
+    });
+
+    test('GET /api/files/folder-size rejects a non-directory file with HTTP 400', async () => {
+      const res = await request(app)
+        .get('/api/files/folder-size')
+        .query({ path: sampleFile })
+        .set(authHeader);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('not a directory');
+    });
+
+    test('GET /api/files/folder-size rejects path traversal with HTTP 403 and missing path with 400/404', async () => {
+      const resTrav = await request(app)
+        .get('/api/files/folder-size')
+        .query({ path: '../../../etc' })
+        .set(authHeader);
+      expect(resTrav.status).toBe(403);
+      expect(resTrav.body.error).toContain('Path traversal forbidden');
+
+      const resMissingParam = await request(app)
+        .get('/api/files/folder-size')
+        .set(authHeader);
+      expect(resMissingParam.status).toBe(400);
+
+      const resNotFound = await request(app)
+        .get('/api/files/folder-size')
+        .query({ path: path.join(statTestDir, 'missing_folder_xyz') })
+        .set(authHeader);
+      expect(resNotFound.status).toBe(404);
+    });
+  });
 });

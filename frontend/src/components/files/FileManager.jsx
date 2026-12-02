@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Plus, FolderPlus, FilePlus, UploadCloud, FolderInput } from 'lucide-react';
+import { Plus, FolderPlus, FilePlus, UploadCloud, FolderInput, X, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
 import FileSidebar from './FileSidebar';
 import FileTopBar from './FileTopBar';
 import FileTable from './FileTable';
@@ -17,7 +17,49 @@ import TaskPopover from './TaskPopover';
 import TrashModal from './TrashModal';
 import KeyboardShortcutsModal from './KeyboardShortcutsModal';
 import CopyToModal from './CopyToModal';
+import FileDetailsModal from './FileDetailsModal';
+import ConfirmModal from '../ConfirmModal';
 import { isImageFile, isPdfFile, isArchiveFile } from './fileIcons';
+
+const QUICK_ACCESS_STORAGE_KEY = 'nx_fm_quick_access';
+const MAX_PINNED_FOLDERS = 8;
+const DROP_UPLOAD_CHUNK_SIZE = 2 * 1024 * 1024; // 2 MB chunks for smooth XHR progress
+
+function hasExternalFiles(e) {
+  const types = Array.from(e.dataTransfer?.types || []);
+  return types.includes('Files') && !types.includes('application/json');
+}
+
+function loadPinnedFolders() {
+  try {
+    const raw = localStorage.getItem(QUICK_ACCESS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((entry) => entry && typeof entry.path === 'string' && entry.path.trim())
+      .slice(0, MAX_PINNED_FOLDERS)
+      .map((entry) => ({
+        path: entry.path,
+        name: entry.name || entry.path.split('/').filter(Boolean).pop() || '/'
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function isTextEntryElement(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = (el.type || 'text').toLowerCase();
+    return !['checkbox', 'radio', 'button', 'submit', 'reset'].includes(type);
+  }
+  if (el.isContentEditable) return true;
+  if (el.closest && el.closest('.monaco-editor') !== null) return true;
+  return false;
+}
 
 export default function FileManager({ token, onShowToast }) {
   // Navigation & Directory State
@@ -92,14 +134,67 @@ export default function FileManager({ token, onShowToast }) {
   const [activeImageFile, setActiveImageFile] = useState(null);
   const [activePdfFile, setActivePdfFile] = useState(null);
   const [chmodTargetItem, setChmodTargetItem] = useState(null);
+  const [detailsTargetItem, setDetailsTargetItem] = useState(null);
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [isTrashOpen, setIsTrashOpen] = useState(false);
   const [isTasksOpen, setIsTasksOpen] = useState(false);
   const [isKeyboardGuideOpen, setIsKeyboardGuideOpen] = useState(false);
   const [isCopyToOpen, setIsCopyToOpen] = useState(false);
+  const [copyToMode, setCopyToMode] = useState('copy'); // 'copy' | 'move'
   const [copyToTarget, setCopyToTarget] = useState([]);
+  const [confirmDeletePaths, setConfirmDeletePaths] = useState(null);
   const [activeTasks, setActiveTasks] = useState([]);
   const [trashCount, setTrashCount] = useState(0);
+
+  // Full-Screen & Quick Path / Search Refs
+  const [isFullScreen, setIsFullScreen] = useState(false);
+  const [quickPathTrigger, setQuickPathTrigger] = useState(0);
+  const searchInputRef = useRef(null);
+
+  // Drag-and-Drop File Upload Overlay & Progress Tray State
+  const dragCounterRef = useRef(0);
+  const [isFileDragActive, setIsFileDragActive] = useState(false);
+  const [dropUploads, setDropUploads] = useState([]); // [{ id, uploadId, name, size, progress, status, error }]
+  const activeUploadCtrlsRef = useRef(new Map()); // id -> { xhr, cancelled, uploadId }
+
+  // Custom Quick Access Pinned Folders (persisted in localStorage, max 8)
+  const [pinnedFolders, setPinnedFolders] = useState(loadPinnedFolders);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(QUICK_ACCESS_STORAGE_KEY, JSON.stringify(pinnedFolders));
+    } catch {}
+  }, [pinnedFolders]);
+
+  const handleTogglePinFolder = useCallback((item) => {
+    if (!item || !item.isDirectory || !item.path) return;
+    setPinnedFolders((prev) => {
+      const exists = prev.some((f) => f.path === item.path);
+      if (exists) {
+        onShowToast?.(`Removed '${item.name}' from Quick Access`, 'info');
+        return prev.filter((f) => f.path !== item.path);
+      }
+      if (prev.length >= MAX_PINNED_FOLDERS) {
+        onShowToast?.(
+          `Quick Access limit reached (${MAX_PINNED_FOLDERS}/${MAX_PINNED_FOLDERS}). Unpin a folder first.`,
+          'warning'
+        );
+        return prev;
+      }
+      onShowToast?.(`Pinned '${item.name}' to Quick Access`, 'success');
+      return [...prev, { name: item.name, path: item.path }];
+    });
+  }, [onShowToast]);
+
+  const handleUnpinFolder = useCallback((folderPath) => {
+    setPinnedFolders((prev) => {
+      const target = prev.find((f) => f.path === folderPath);
+      if (target) {
+        onShowToast?.(`Removed '${target.name}' from Quick Access`, 'info');
+      }
+      return prev.filter((f) => f.path !== folderPath);
+    });
+  }, [onShowToast]);
 
   // Conflict Modal State
   const [conflictState, setConflictState] = useState(null); // { conflicts, actionType, sources, destDir }
@@ -163,6 +258,245 @@ export default function FileManager({ token, onShowToast }) {
   useEffect(() => {
     setSelectedItems([]);
   }, [currentPath]);
+
+  // Safety reset for drag overlay if drag ends outside viewport
+  useEffect(() => {
+    const resetDrag = () => {
+      dragCounterRef.current = 0;
+      setIsFileDragActive(false);
+    };
+    window.addEventListener('dragend', resetDrag);
+    return () => window.removeEventListener('dragend', resetDrag);
+  }, []);
+
+  // Drag-and-Drop File Upload Handlers (uses XMLHttpRequest for live xhr.upload.onprogress)
+  const updateDropUpload = useCallback((id, patch) => {
+    setDropUploads((prev) => prev.map((u) => (u.id === id ? { ...u, ...patch } : u)));
+  }, []);
+
+  const uploadSingleDroppedFile = useCallback(async (entry, targetDir) => {
+    const { id, uploadId, file } = entry;
+    const ctrl = { xhr: null, cancelled: false, uploadId };
+    activeUploadCtrlsRef.current.set(id, ctrl);
+
+    const totalChunks = Math.max(1, Math.ceil(file.size / DROP_UPLOAD_CHUNK_SIZE));
+
+    try {
+      for (let i = 0; i < totalChunks; i++) {
+        if (ctrl.cancelled) return false;
+
+        const start = i * DROP_UPLOAD_CHUNK_SIZE;
+        const end = Math.min(start + DROP_UPLOAD_CHUNK_SIZE, file.size);
+        const blob = file.size > 0 ? file.slice(start, end) : new Blob([]);
+
+        const formData = new FormData();
+        formData.append('uploadId', uploadId);
+        formData.append('fileId', uploadId);
+        formData.append('chunkIndex', String(i));
+        formData.append('chunk', blob, file.name);
+
+        await new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          ctrl.xhr = xhr;
+
+          xhr.open('POST', '/api/files/upload/chunk', true);
+          if (token) {
+            xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+          }
+
+          xhr.upload.onprogress = (ev) => {
+            if (ctrl.cancelled) return;
+            if (file.size === 0) {
+              updateDropUpload(id, { progress: 90 });
+              return;
+            }
+            const loadedInChunk = ev.lengthComputable ? ev.loaded : 0;
+            const totalLoaded = Math.min(file.size, start + loadedInChunk);
+            const pct = Math.min(99, Math.round((totalLoaded / file.size) * 100));
+            updateDropUpload(id, { progress: pct });
+          };
+
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              const pct = Math.min(99, Math.round(((i + 1) / totalChunks) * 99));
+              updateDropUpload(id, { progress: pct });
+              resolve();
+            } else {
+              let errText = `Upload failed (HTTP ${xhr.status})`;
+              try {
+                const parsed = JSON.parse(xhr.responseText);
+                if (parsed?.error) errText = parsed.error;
+              } catch {}
+              reject(new Error(errText));
+            }
+          };
+
+          xhr.onerror = () => reject(new Error('Network error during upload'));
+          xhr.onabort = () => reject(new Error('CANCELLED'));
+
+          xhr.send(formData);
+        });
+      }
+
+      if (ctrl.cancelled) return false;
+
+      const completeRes = await fetch('/api/files/upload/complete', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          targetDir,
+          fileName: file.name,
+          uploadId,
+          fileId: uploadId,
+          totalChunks
+        })
+      });
+
+      if (!completeRes.ok) {
+        let errText = `Failed to finalize upload (HTTP ${completeRes.status})`;
+        try {
+          const data = await completeRes.json();
+          if (data?.error) errText = data.error;
+        } catch {}
+        throw new Error(errText);
+      }
+
+      updateDropUpload(id, { progress: 100, status: 'done', error: null });
+      return true;
+    } catch (err) {
+      if (ctrl.cancelled || err.message === 'CANCELLED') {
+        updateDropUpload(id, { status: 'error', error: 'Cancelled' });
+        return false;
+      }
+      updateDropUpload(id, { status: 'error', error: err.message || 'Upload failed' });
+      return false;
+    } finally {
+      activeUploadCtrlsRef.current.delete(id);
+    }
+  }, [token, updateDropUpload]);
+
+  const handleCancelDropUpload = useCallback((id) => {
+    const ctrl = activeUploadCtrlsRef.current.get(id);
+    if (ctrl) {
+      ctrl.cancelled = true;
+      if (ctrl.xhr) {
+        try {
+          ctrl.xhr.abort();
+        } catch {}
+      }
+      fetch('/api/files/upload/cancel', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ uploadId: ctrl.uploadId, fileId: ctrl.uploadId })
+      }).catch(() => {});
+    }
+    updateDropUpload(id, { status: 'error', error: 'Cancelled' });
+  }, [token, updateDropUpload]);
+
+  const handleDismissUploadTray = useCallback(() => {
+    for (const [id] of activeUploadCtrlsRef.current.entries()) {
+      handleCancelDropUpload(id);
+    }
+    setDropUploads([]);
+  }, [handleCancelDropUpload]);
+
+  const handleFileDragEnter = useCallback((e) => {
+    if (isUploadOpen || !hasExternalFiles(e)) return;
+    e.preventDefault();
+    dragCounterRef.current += 1;
+    setIsFileDragActive(true);
+  }, [isUploadOpen]);
+
+  const handleFileDragOver = useCallback((e) => {
+    if (isUploadOpen || !hasExternalFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+  }, [isUploadOpen]);
+
+  const handleFileDragLeave = useCallback((e) => {
+    if (isUploadOpen || !hasExternalFiles(e)) return;
+    e.preventDefault();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
+      setIsFileDragActive(false);
+    }
+  }, [isUploadOpen]);
+
+  const handleFileDrop = useCallback(async (e) => {
+    if (isUploadOpen || !hasExternalFiles(e)) return;
+    e.preventDefault();
+    dragCounterRef.current = 0;
+    setIsFileDragActive(false);
+
+    const filesToUpload = [];
+    let skippedFolder = false;
+
+    const dtItems = e.dataTransfer?.items;
+    if (dtItems && dtItems.length > 0) {
+      for (let i = 0; i < dtItems.length; i++) {
+        const dtItem = dtItems[i];
+        if (dtItem.kind !== 'file') continue;
+        const fsEntry = typeof dtItem.webkitGetAsEntry === 'function' ? dtItem.webkitGetAsEntry() : null;
+        if (fsEntry && fsEntry.isDirectory) {
+          skippedFolder = true;
+          continue;
+        }
+        const f = dtItem.getAsFile();
+        if (f) filesToUpload.push(f);
+      }
+    } else if (e.dataTransfer?.files?.length) {
+      for (const f of Array.from(e.dataTransfer.files)) {
+        filesToUpload.push(f);
+      }
+    }
+
+    if (skippedFolder) {
+      onShowToast?.('Folder drag-and-drop is not supported — compress to .zip first', 'warning');
+    }
+
+    if (filesToUpload.length === 0) return;
+
+    const targetDir = currentPath;
+    const batch = filesToUpload.map((file, idx) => {
+      const uid = `${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 9)}`;
+      return {
+        id: uid,
+        uploadId: uid,
+        name: file.name,
+        size: file.size,
+        progress: 0,
+        status: 'uploading',
+        error: null,
+        file
+      };
+    });
+
+    setDropUploads((prev) => [
+      ...prev,
+      ...batch.map(({ file: _f, ...meta }) => meta)
+    ]);
+
+    const results = await Promise.all(
+      batch.map((entry) => uploadSingleDroppedFile(entry, targetDir))
+    );
+
+    const successCount = results.filter(Boolean).length;
+    if (successCount > 0) {
+      onShowToast?.(
+        `Uploaded ${successCount} file${successCount > 1 ? 's' : ''} to ${targetDir}`,
+        'success'
+      );
+      fetchDirectory(targetDir);
+    }
+  }, [currentPath, fetchDirectory, isUploadOpen, onShowToast, uploadSingleDroppedFile]);
 
   // Periodic poll for background tasks & trash count
   useEffect(() => {
@@ -394,6 +728,57 @@ export default function FileManager({ token, onShowToast }) {
     }
   };
 
+  // Bulk Download (Single regular file -> direct download; multiple items or directory -> archive bundle)
+  const handleBulkDownload = async () => {
+    const selected = items.filter((i) => selectedPaths.has(i.path));
+    if (selected.length === 0) return;
+
+    if (selected.length === 1 && !selected[0].isDirectory) {
+      return handleDownload(selected[0]);
+    }
+
+    try {
+      const paths = selected.map((i) => i.path);
+      onShowToast?.(`Preparing download bundle for ${paths.length} item${paths.length > 1 ? 's' : ''}...`, 'info');
+      const res = await fetch('/api/files/download-batch', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ paths })
+      });
+
+      if (!res.ok) {
+        let errText = `Batch download failed (HTTP ${res.status})`;
+        try {
+          const errData = await res.json();
+          if (errData?.error) errText = errData.error;
+        } catch {}
+        throw new Error(errText);
+      }
+
+      let filename = res.headers.get('X-Archive-Filename') || `nexus-bundle-${paths.length}-items.zip`;
+      const disposition = res.headers.get('Content-Disposition') || '';
+      const match = disposition.match(/filename="?([^"]+)"?/i);
+      if (match && match[1]) filename = match[1];
+
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      onShowToast?.(`Downloaded ${filename}`, 'success');
+    } catch (err) {
+      console.error('Batch download error:', err);
+      onShowToast?.(`Download error: ${err.message}`, 'error');
+    }
+  };
+
   // Duplicate item
   const handleDuplicate = async (item) => {
     try {
@@ -577,25 +962,33 @@ export default function FileManager({ token, onShowToast }) {
     }
   };
 
-  // Copy To Dialog Handlers
-  const handleOpenCopyTo = (target = null) => {
-    let itemsToCopy = [];
+  // Copy To / Move To Dialog Handlers
+  const handleOpenCopyTo = (target = null, mode = 'copy') => {
+    let itemsToTransfer = [];
     if (Array.isArray(target)) {
-      itemsToCopy = target;
+      itemsToTransfer = target;
     } else if (target && typeof target === 'object' && target.path) {
-      itemsToCopy = [target.path];
+      itemsToTransfer = [target.path];
     } else if (selectedPaths.size > 0) {
-      itemsToCopy = Array.from(selectedPaths);
+      itemsToTransfer = Array.from(selectedPaths);
     }
-    if (itemsToCopy.length === 0) return;
-    setCopyToTarget(itemsToCopy);
+    if (itemsToTransfer.length === 0) return;
+    setCopyToMode(mode);
+    setCopyToTarget(itemsToTransfer);
     setIsCopyToOpen(true);
   };
 
   const handleConfirmCopyTo = async (destinationPath) => {
     if (!copyToTarget || copyToTarget.length === 0) return;
 
-    const targetDir = destinationPath || currentPath;
+    const targetDir = (destinationPath || currentPath).replace(/\/+$/, '') || '/';
+
+    if (copyToMode === 'move') {
+      setIsCopyToOpen(false);
+      await handleMoveRequest(copyToTarget, targetDir);
+      return;
+    }
+
     const res = await fetch('/api/files/copy', {
       method: 'POST',
       headers: {
@@ -668,8 +1061,8 @@ export default function FileManager({ token, onShowToast }) {
     }
   };
 
-  // Permanent Delete (DELETE /api/files)
-  const handlePermanentDelete = async (target = null) => {
+  // Permanent Delete (DELETE /api/files) - guarded by ConfirmModal
+  const handlePermanentDelete = (target = null) => {
     let paths = [];
     if (Array.isArray(target)) {
       paths = target;
@@ -679,7 +1072,13 @@ export default function FileManager({ token, onShowToast }) {
       paths = Array.from(selectedPaths);
     }
     if (paths.length === 0) return;
-    if (!window.confirm(`Permanently delete ${paths.length} item${paths.length > 1 ? 's' : ''}? This cannot be restored!`)) return;
+    setConfirmDeletePaths(paths);
+  };
+
+  const executePermanentDelete = async () => {
+    if (!confirmDeletePaths || confirmDeletePaths.length === 0) return;
+    const paths = confirmDeletePaths;
+    setConfirmDeletePaths(null);
 
     try {
       const res = await fetch('/api/files', {
@@ -789,13 +1188,15 @@ export default function FileManager({ token, onShowToast }) {
     });
   };
 
-  // Archive / Compress
-  const handleArchive = async () => {
+  // Archive / Compress (supports 'tar.gz' and 'zip')
+  const handleArchive = async (format = 'tar.gz') => {
     const selected = Array.from(selectedPaths);
     if (selected.length === 0) return;
 
-    const baseTarget = selected.length === 1 ? selected[0] : `${currentPath}/archive`;
-    const targetFile = `${baseTarget}.tar.gz`;
+    const ext = format === 'zip' ? 'zip' : 'tar.gz';
+    const baseDir = currentPath === '/' ? '' : currentPath;
+    const baseTarget = selected.length === 1 ? selected[0] : `${baseDir}/archive`;
+    const targetFile = `${baseTarget}.${ext}`;
 
     try {
       const res = await fetch('/api/files/archive', {
@@ -807,14 +1208,14 @@ export default function FileManager({ token, onShowToast }) {
         body: JSON.stringify({
           sources: selected,
           targetFile,
-          format: 'tar.gz'
+          format: ext
         })
       });
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Archive creation failed');
 
-      onShowToast?.('Archive background job started', 'info');
+      onShowToast?.(`Archive (.${ext}) background job started`, 'info');
       setIsTasksOpen(true);
       fetchDirectory(currentPath);
     } catch (err) {
@@ -874,30 +1275,191 @@ export default function FileManager({ token, onShowToast }) {
   // Keyboard Shortcuts Listener
   useEffect(() => {
     const handleKeyDown = (e) => {
-      // 1. THE ACTIVE ELEMENT GUARD
-      // Do not intercept hotkeys if inside an input, textarea, select, contenteditable, or Monaco Editor
-      const activeElement = document.activeElement;
-      const isInput = activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeElement.tagName);
-      const isTargetInput = e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName);
-      const isContentEditable = Boolean(activeElement?.isContentEditable || e.target?.isContentEditable);
-      const isMonacoEditor = Boolean(
-        (e.target?.closest && e.target.closest('.monaco-editor') !== null) ||
-        (activeElement?.closest && activeElement.closest('.monaco-editor') !== null)
+      const hasBlockingModal = Boolean(
+        activeEditorFile ||
+        activeHexFile ||
+        activeImageFile ||
+        activePdfFile ||
+        chmodTargetItem ||
+        detailsTargetItem ||
+        isUploadOpen ||
+        isTrashOpen ||
+        isCopyToOpen ||
+        conflictState ||
+        moveModalState ||
+        confirmDeletePaths ||
+        promptModal
       );
 
-      if (isInput || isTargetInput || isContentEditable || isMonacoEditor) return;
-      if (activeEditorFile || activeHexFile || chmodTargetItem || isUploadOpen || promptModal) return;
+      if (confirmDeletePaths && e.key === 'Escape') {
+        e.preventDefault();
+        setConfirmDeletePaths(null);
+        return;
+      }
 
-      if ((e.ctrlKey || e.metaKey) && e.key === 'c') {
+      if (hasBlockingModal) return;
+
+      const activeElement = document.activeElement;
+      const inTextEntry = isTextEntryElement(activeElement) || isTextEntryElement(e.target);
+      const isSearchFocused = Boolean(
+        searchInputRef.current &&
+        (activeElement === searchInputRef.current || e.target === searchInputRef.current)
+      );
+
+      // 1. Alt+R: Toggle search mode between Recursive and Grep (allowed EVEN while search input is focused!)
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyR' || e.key.toLowerCase() === 'r')) {
+        if (!inTextEntry || isSearchFocused) {
+          e.preventDefault();
+          if (isContentSearch) {
+            setIsContentSearch(false);
+            setIsRecursiveSearch(true);
+            onShowToast?.('Search mode: Recursive filename search', 'info');
+          } else if (isRecursiveSearch) {
+            setIsRecursiveSearch(false);
+            setIsContentSearch(true);
+            onShowToast?.('Search mode: Content Grep search', 'info');
+          } else {
+            setIsRecursiveSearch(true);
+            setIsContentSearch(false);
+            onShowToast?.('Search mode: Recursive filename search', 'info');
+          }
+          return;
+        }
+      }
+
+      // 2. Ctrl/Cmd+F: Focus Search Bar (intercept browser find while inside File Manager)
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      // 3. Alt+D: Focus and activate Quick Path / Breadcrumb edit mode
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyD' || e.key.toLowerCase() === 'd')) {
+        e.preventDefault();
+        setQuickPathTrigger((c) => c + 1);
+        return;
+      }
+
+      // 4. Escape inside search input blurs search input
+      if (e.key === 'Escape' && isSearchFocused) {
+        e.preventDefault();
+        searchInputRef.current?.blur();
+        return;
+      }
+
+      // 5. Active text-entry guard (ignores single-key shortcuts inside inputs, textareas, selects, contentEditable, Monaco)
+      if (inTextEntry) return;
+
+      // 6. ? toggles Keyboard Shortcuts Guide even when the guide is currently open
+      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        setIsKeyboardGuideOpen((prev) => !prev);
+        return;
+      }
+
+      // If Keyboard Shortcuts Guide is open, let Escape close it and ignore other background keys
+      if (isKeyboardGuideOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setIsKeyboardGuideOpen(false);
+        }
+        return;
+      }
+
+      const keyLower = e.key.toLowerCase();
+      const noMods = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+
+      // Navigation: Enter to open selected item (prefers the most recently selected item)
+      if (e.key === 'Enter' && noMods) {
+        let targetItem = null;
+        if (selectedItems.length > 0) {
+          const lastKey = selectedItems[selectedItems.length - 1];
+          targetItem = items.find((i) => i.name === lastKey || i.path === lastKey);
+        }
+        if (!targetItem && selectedPaths.size > 0) {
+          const firstPath = Array.from(selectedPaths)[0];
+          targetItem = items.find((i) => i.path === firstPath);
+        }
+        if (targetItem) {
+          e.preventDefault();
+          handleOpenItem(targetItem);
+        }
+        return;
+      }
+
+      // Navigation: Alt+ArrowLeft / Alt+ArrowRight / Alt+ArrowUp / Backspace
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleGoBack();
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleGoForward();
+        return;
+      }
+      if ((e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowUp') || (e.key === 'Backspace' && noMods)) {
+        e.preventDefault();
+        handleGoUp();
+        return;
+      }
+
+      // Quick Path: P
+      if (keyLower === 'p' && noMods) {
+        e.preventDefault();
+        setQuickPathTrigger((c) => c + 1);
+        return;
+      }
+
+      // Focus Search Bar: /
+      if (e.key === '/' && noMods) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      // Create: N (New File) & Shift+N (New Folder)
+      if (keyLower === 'n' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleCreateFolder();
+        } else {
+          handleCreateFile();
+        }
+        return;
+      }
+
+      // View Toggles: V (List/Grid), . or H (Hidden Files), F (Full-Screen)
+      if (keyLower === 'v' && noMods) {
+        e.preventDefault();
+        setViewMode((prev) => (prev === 'list' ? 'grid' : 'list'));
+        return;
+      }
+      if ((e.key === '.' || keyLower === 'h') && noMods) {
+        e.preventDefault();
+        setShowHidden((prev) => !prev);
+        return;
+      }
+      if (keyLower === 'f' && noMods) {
+        e.preventDefault();
+        setIsFullScreen((prev) => !prev);
+        return;
+      }
+
+      // Clipboard & Selection
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && keyLower === 'c') {
         e.preventDefault();
         handleCopy();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'x') {
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && keyLower === 'x') {
         e.preventDefault();
         handleCut();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'v') {
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && keyLower === 'v') {
         e.preventDefault();
         handlePaste();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'a') {
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && keyLower === 'a') {
         e.preventDefault();
         handleSelectAll(true);
       } else if (e.key === 'Delete') {
@@ -914,13 +1476,14 @@ export default function FileManager({ token, onShowToast }) {
           const item = items.find((i) => i.path === selected[0]);
           if (item) handleRename(item);
         }
-      } else if (e.key === '?' || (e.shiftKey && e.key === '/')) {
-        e.preventDefault();
-        setIsKeyboardGuideOpen(true);
       } else if (e.key === 'Escape') {
-        setSelectedItems([]);
-        setContextMenu(null);
-        setIsKeyboardGuideOpen(false);
+        if (contextMenu) {
+          setContextMenu(null);
+        } else if (isFullScreen) {
+          setIsFullScreen(false);
+        } else {
+          setSelectedItems([]);
+        }
       }
     };
 
@@ -931,19 +1494,67 @@ export default function FileManager({ token, onShowToast }) {
     selectedPaths,
     clipboard,
     items,
+    currentPath,
+    history,
+    historyIndex,
+    isRecursiveSearch,
+    isContentSearch,
+    isFullScreen,
+    contextMenu,
     activeEditorFile,
     activeHexFile,
+    activeImageFile,
+    activePdfFile,
     chmodTargetItem,
+    detailsTargetItem,
     isUploadOpen,
+    isTrashOpen,
+    isCopyToOpen,
+    conflictState,
+    moveModalState,
+    confirmDeletePaths,
     promptModal,
-    isKeyboardGuideOpen
+    isKeyboardGuideOpen,
+    onShowToast
   ]);
 
   const selectedItemsList = items.filter((i) => selectedPaths.has(i.path));
   const activeTasksCount = activeTasks.filter((t) => t.status === 'running').length;
 
   return (
-    <div className="flex flex-col h-[calc(100vh-140px)] min-h-[580px] bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800/80 rounded-xl overflow-hidden shadow-2xl">
+    <div
+      onDragEnter={handleFileDragEnter}
+      onDragOver={handleFileDragOver}
+      onDragLeave={handleFileDragLeave}
+      onDrop={handleFileDrop}
+      className={
+        isFullScreen
+          ? 'fixed inset-0 z-40 bg-zinc-50 dark:bg-[#09090b] flex flex-col overflow-hidden'
+          : 'relative flex flex-col h-[calc(100vh-140px)] min-h-[580px] bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800/80 rounded-xl overflow-hidden shadow-2xl'
+      }
+    >
+      {/* Drag-and-Drop File Upload Overlay */}
+      {isFileDragActive && (
+        <div
+          className="absolute inset-0 z-40 pointer-events-none flex items-center justify-center p-6 bg-zinc-950/75 backdrop-blur-sm border-2 border-dashed border-emerald-500/80 rounded-xl animate-in fade-in duration-150"
+          data-testid="file-drop-overlay"
+        >
+          <div className="flex flex-col items-center text-center gap-3 px-8 py-6 rounded-2xl bg-zinc-900/90 border border-emerald-500/30 shadow-2xl max-w-md">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">
+              <UploadCloud className="w-7 h-7" />
+            </div>
+            <div className="space-y-1">
+              <p className="text-base font-semibold text-white">Drop files to upload</p>
+              <p className="text-xs text-zinc-400">
+                Release to upload directly into the active directory
+              </p>
+            </div>
+            <div className="px-3 py-1.5 rounded-lg bg-zinc-950/90 border border-zinc-800 font-mono text-xs text-emerald-400 max-w-full truncate">
+              {currentPath}
+            </div>
+          </div>
+        </div>
+      )}
       {/* Top Action Bar */}
       <FileTopBar
         currentPath={currentPath}
@@ -973,8 +1584,21 @@ export default function FileManager({ token, onShowToast }) {
         isLoading={isLoading}
         onToggleSidebar={() => setIsMobileSidebarOpen((v) => !v)}
         selectedCount={selectedItems.length}
-        onCopyTo={() => handleOpenCopyTo()}
+        onCopyTo={() => handleOpenCopyTo(null, 'copy')}
+        onMoveTo={() => handleOpenCopyTo(null, 'move')}
+        onBulkArchive={(format) => handleArchive(format)}
+        onBulkDownload={handleBulkDownload}
+        onBulkChmod={() => {
+          if (selectedItemsList.length > 0) {
+            setChmodTargetItem(selectedItemsList);
+          }
+        }}
+        onBulkDelete={() => handlePermanentDelete()}
         onMoveRequest={handleMoveRequest}
+        isFullScreen={isFullScreen}
+        onToggleFullScreen={() => setIsFullScreen((v) => !v)}
+        searchInputRef={searchInputRef}
+        quickPathTrigger={quickPathTrigger}
       />
 
       {/* Main Workspace Body */}
@@ -987,6 +1611,9 @@ export default function FileManager({ token, onShowToast }) {
             onOpenTrash={() => setIsTrashOpen(true)}
             trashCount={trashCount}
             token={token}
+            pinnedFolders={pinnedFolders}
+            maxPins={MAX_PINNED_FOLDERS}
+            onUnpinFolder={handleUnpinFolder}
           />
         </div>
 
@@ -1013,6 +1640,9 @@ export default function FileManager({ token, onShowToast }) {
                 trashCount={trashCount}
                 token={token}
                 onClose={() => setIsMobileSidebarOpen(false)}
+                pinnedFolders={pinnedFolders}
+                maxPins={MAX_PINNED_FOLDERS}
+                onUnpinFolder={handleUnpinFolder}
               />
             </div>
           </div>
@@ -1169,13 +1799,21 @@ export default function FileManager({ token, onShowToast }) {
           onDuplicate={handleDuplicate}
           onRename={handleRename}
           onChmod={(it) => setChmodTargetItem(it)}
-          onArchive={handleArchive}
+          onArchive={() => handleArchive('tar.gz')}
           onExtract={handleExtract}
           onTrash={(target) => handleTrash(target)}
           onPermanentDelete={(target) => handlePermanentDelete(target)}
           onCreateFolder={handleCreateFolder}
           onCreateFile={handleCreateFile}
           onRefresh={() => fetchDirectory(currentPath)}
+          onDetails={(it) => setDetailsTargetItem(it)}
+          isPinned={Boolean(
+            contextMenu.targetItem?.isDirectory &&
+            pinnedFolders.some((f) => f.path === contextMenu.targetItem.path)
+          )}
+          onTogglePin={handleTogglePinFolder}
+          pinnedCount={pinnedFolders.length}
+          maxPins={MAX_PINNED_FOLDERS}
         />
       )}
 
@@ -1221,10 +1859,21 @@ export default function FileManager({ token, onShowToast }) {
         />
       )}
 
-      {/* Chmod Permissions Modal */}
+      {/* File / Folder Details Modal */}
+      {detailsTargetItem && (
+        <FileDetailsModal
+          item={detailsTargetItem}
+          token={token}
+          onClose={() => setDetailsTargetItem(null)}
+          onShowToast={onShowToast}
+        />
+      )}
+
+      {/* Chmod Permissions Modal (Single or Bulk) */}
       {chmodTargetItem && (
         <ChmodModal
-          item={chmodTargetItem}
+          item={Array.isArray(chmodTargetItem) ? chmodTargetItem[0] : chmodTargetItem}
+          items={Array.isArray(chmodTargetItem) ? chmodTargetItem : [chmodTargetItem]}
           token={token}
           onClose={() => setChmodTargetItem(null)}
           onSuccess={() => fetchDirectory(currentPath)}
@@ -1253,7 +1902,7 @@ export default function FileManager({ token, onShowToast }) {
         />
       )}
 
-      {/* Copy To Destination Modal */}
+      {/* Copy To / Move To Destination Modal */}
       {isCopyToOpen && (
         <CopyToModal
           isOpen={isCopyToOpen}
@@ -1262,8 +1911,24 @@ export default function FileManager({ token, onShowToast }) {
           currentPath={currentPath}
           token={token}
           onConfirm={handleConfirmCopyTo}
+          mode={copyToMode}
         />
       )}
+
+      {/* Destructive Delete Confirmation Modal */}
+      <ConfirmModal
+        isOpen={Boolean(confirmDeletePaths && confirmDeletePaths.length > 0)}
+        title="Delete Selected Permanently"
+        message={
+          confirmDeletePaths?.length === 1
+            ? `Permanently delete "${confirmDeletePaths[0].split('/').pop() || confirmDeletePaths[0]}"? This action cannot be undone.`
+            : `Permanently delete ${confirmDeletePaths?.length || 0} selected items? This action cannot be undone.`
+        }
+        confirmText="Delete Permanently"
+        danger={true}
+        onConfirm={executePermanentDelete}
+        onCancel={() => setConfirmDeletePaths(null)}
+      />
 
       {/* Chunked Upload Modal */}
       {isUploadOpen && (
@@ -1336,6 +2001,112 @@ export default function FileManager({ token, onShowToast }) {
         isOpen={isKeyboardGuideOpen}
         onClose={() => setIsKeyboardGuideOpen(false)}
       />
+
+      {/* Bottom-Right Drag-and-Drop Upload Progress Tray */}
+      {dropUploads.length > 0 && (
+        <div
+          className="fixed bottom-4 right-4 z-50 w-80 sm:w-96 max-w-[calc(100vw-2rem)] bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl overflow-hidden animate-in slide-in-from-bottom-4 fade-in duration-150"
+          data-testid="upload-progress-tray"
+        >
+          <div className="px-3.5 py-2.5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/90 dark:bg-zinc-900/60 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <UploadCloud className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                {dropUploads.some((u) => u.status === 'uploading')
+                  ? `Uploading ${dropUploads.filter((u) => u.status === 'uploading').length} file${
+                      dropUploads.filter((u) => u.status === 'uploading').length > 1 ? 's' : ''
+                    }...`
+                  : `Uploads complete (${dropUploads.filter((u) => u.status === 'done').length}/${dropUploads.length})`}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleDismissUploadTray}
+              title={
+                dropUploads.some((u) => u.status === 'uploading')
+                  ? 'Cancel all & close'
+                  : 'Dismiss upload tray'
+              }
+              aria-label="Dismiss upload tray"
+              className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 transition-colors shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="max-h-60 overflow-y-auto divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
+            {dropUploads.map((item) => (
+              <div key={item.id} className="px-3.5 py-2.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {item.status === 'uploading' && (
+                      <Loader2 className="w-3.5 h-3.5 text-emerald-500 animate-spin shrink-0" />
+                    )}
+                    {item.status === 'done' && (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    )}
+                    {item.status === 'error' && (
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                    )}
+                    <span
+                      className="text-xs font-medium text-zinc-800 dark:text-zinc-200 truncate"
+                      title={item.name}
+                    >
+                      {item.name}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+                      {item.status === 'error' ? 'Failed' : `${item.progress}%`}
+                    </span>
+                    {item.status === 'uploading' ? (
+                      <button
+                        type="button"
+                        onClick={() => handleCancelDropUpload(item.id)}
+                        title="Cancel upload"
+                        className="px-1.5 py-0.5 rounded text-[10px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                      >
+                        Cancel
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDropUploads((prev) => prev.filter((u) => u.id !== item.id))
+                        }
+                        title="Remove"
+                        className="p-0.5 rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Progress Bar */}
+                <div className="w-full h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-150 ${
+                      item.status === 'error'
+                        ? 'bg-rose-500'
+                        : item.status === 'done'
+                        ? 'bg-emerald-500'
+                        : 'bg-emerald-500'
+                    }`}
+                    style={{ width: `${item.progress}%` }}
+                  />
+                </div>
+
+                {item.error && (
+                  <p className="text-[10px] text-rose-600 dark:text-rose-400 truncate">
+                    {item.error}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

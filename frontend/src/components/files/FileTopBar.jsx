@@ -18,7 +18,16 @@ import {
   FolderTree,
   FolderInput,
   Keyboard,
-  Edit3
+  Edit3,
+  ChevronDown,
+  Copy,
+  Archive,
+  Download,
+  ShieldAlert,
+  Trash2,
+  Maximize2,
+  Minimize2,
+  Layers
 } from 'lucide-react';
 import PathAutocomplete from './PathAutocomplete';
 
@@ -51,13 +60,24 @@ export default function FileTopBar({
   onToggleSidebar,
   selectedCount = 0,
   onCopyTo,
-  onMoveRequest
+  onMoveTo,
+  onBulkArchive,
+  onBulkDownload,
+  onBulkChmod,
+  onBulkDelete,
+  onMoveRequest,
+  isFullScreen = false,
+  onToggleFullScreen,
+  searchInputRef,
+  quickPathTrigger = 0
 }) {
   const [isEditingPath, setIsEditingPath] = useState(false);
   const [manualPath, setManualPath] = useState(currentPath);
   const [breadcrumbDropTarget, setBreadcrumbDropTarget] = useState(null);
+  const [isBulkMenuOpen, setIsBulkMenuOpen] = useState(false);
   const editContainerRef = useRef(null);
   const breadcrumbScrollRef = useRef(null);
+  const bulkMenuRef = useRef(null);
 
   const handleBreadcrumbDragOver = (e, targetPath) => {
     if (targetPath === currentPath) return; // Disallow drop on current folder
@@ -116,6 +136,43 @@ export default function FileTopBar({
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isEditingPath]);
+
+  // Programmatic trigger from keyboard shortcut (P or Alt+D)
+  useEffect(() => {
+    if (quickPathTrigger > 0) {
+      setManualPath(currentPath);
+      setIsEditingPath(true);
+    }
+  }, [quickPathTrigger]);
+
+  // Close Bulk Actions menu when selection clears
+  useEffect(() => {
+    if (selectedCount === 0 && isBulkMenuOpen) {
+      setIsBulkMenuOpen(false);
+    }
+  }, [selectedCount, isBulkMenuOpen]);
+
+  // Close Bulk Actions menu on outside click or Escape
+  useEffect(() => {
+    if (!isBulkMenuOpen) return;
+    const handleClickOutside = (e) => {
+      if (bulkMenuRef.current && !bulkMenuRef.current.contains(e.target)) {
+        setIsBulkMenuOpen(false);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setIsBulkMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleEsc, true);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleEsc, true);
+    };
+  }, [isBulkMenuOpen]);
 
   const handleOpenPathEditor = () => {
     setManualPath(currentPath);
@@ -315,17 +372,136 @@ export default function FileTopBar({
 
         {/* Right: Action Buttons */}
         <div className="flex items-center gap-1 shrink-0 order-2 md:order-3">
-          {/* Copy To Action Button (visible when selectedCount > 0) */}
+          {/* Bulk Actions Dropdown Menu (visible when selectedCount > 0) */}
           {selectedCount > 0 && (
-            <button
-              onClick={onCopyTo}
-              className="flex items-center gap-1 px-2 sm:px-2.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-medium rounded-md text-xs shadow-sm transition-colors animate-in fade-in zoom-in-95 duration-100"
-              title={`Copy ${selectedCount} selected item${selectedCount > 1 ? 's' : ''} to destination`}
-            >
-              <FolderInput className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Copy To</span>
-              <span>({selectedCount})</span>
-            </button>
+            <div ref={bulkMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setIsBulkMenuOpen((v) => !v)}
+                aria-expanded={isBulkMenuOpen}
+                aria-haspopup="menu"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-medium rounded-md text-xs shadow-sm transition-colors animate-in fade-in zoom-in-95 duration-100"
+                title={`Bulk actions for ${selectedCount} selected item${selectedCount > 1 ? 's' : ''}`}
+              >
+                <Layers className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Actions</span>
+                <span className="px-1.5 py-0.2 rounded bg-white/20 font-mono text-[10px] leading-4">
+                  {selectedCount}
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                    isBulkMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {isBulkMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-1.5 w-56 z-50 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border border-zinc-200 dark:border-zinc-800 rounded-lg shadow-2xl py-1.5 text-xs text-zinc-800 dark:text-zinc-200 animate-in fade-in zoom-in-95 duration-100"
+                >
+                  <div className="px-3 py-1.5 mb-1 border-b border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+                    <span>Bulk Actions</span>
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold">
+                      {selectedCount} selected
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsBulkMenuOpen(false);
+                      onCopyTo?.();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 text-zinc-700 dark:text-zinc-200 transition-colors text-left"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                    <span>Copy to...</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsBulkMenuOpen(false);
+                      onMoveTo?.();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 text-zinc-700 dark:text-zinc-200 transition-colors text-left"
+                  >
+                    <FolderInput className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span>Move to...</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsBulkMenuOpen(false);
+                      onBulkArchive?.('tar.gz');
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 text-zinc-700 dark:text-zinc-200 transition-colors text-left"
+                  >
+                    <Archive className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>Compress (.tar.gz)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsBulkMenuOpen(false);
+                      onBulkArchive?.('zip');
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 text-zinc-700 dark:text-zinc-200 transition-colors text-left"
+                  >
+                    <Archive className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span>Compress (.zip)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsBulkMenuOpen(false);
+                      onBulkDownload?.();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 text-zinc-700 dark:text-zinc-200 transition-colors text-left"
+                  >
+                    <Download className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
+                    <span>Download {selectedCount > 1 ? '(Bundle)' : ''}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsBulkMenuOpen(false);
+                      onBulkChmod?.();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 text-zinc-700 dark:text-zinc-200 transition-colors text-left"
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5 text-purple-500 shrink-0" />
+                    <span>Permissions (chmod)</span>
+                  </button>
+
+                  <div className="my-1 border-t border-zinc-200 dark:border-zinc-800/80" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsBulkMenuOpen(false);
+                      onBulkDelete?.();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-rose-500/15 text-rose-600 dark:text-rose-400 font-medium transition-colors text-left"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Delete Selected ({selectedCount})</span>
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           {/* Desktop-Only Action Buttons (Hidden on mobile where FAB is used) */}
@@ -405,10 +581,27 @@ export default function FileTopBar({
             <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin text-emerald-600 dark:text-emerald-400' : ''}`} />
           </button>
 
+          {/* Full-Screen Mode Toggle */}
+          {onToggleFullScreen && (
+            <button
+              type="button"
+              onClick={onToggleFullScreen}
+              title={isFullScreen ? 'Exit Full-Screen (F / Esc)' : 'Full-Screen View (F)'}
+              aria-label={isFullScreen ? 'Exit Full-Screen' : 'Full-Screen View'}
+              className={`p-1.5 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded-md border transition-colors ${
+                isFullScreen
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              {isFullScreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
+          )}
+
           {/* Keyboard Guide (Desktop) */}
           <button
             onClick={onOpenKeyboardGuide}
-            title="Keyboard Shortcuts Guide"
+            title="Keyboard Shortcuts Guide (?)"
             className="hidden sm:flex items-center justify-center p-1.5 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 rounded-md transition-colors"
           >
             <Keyboard className="w-4 h-4" />
@@ -421,13 +614,14 @@ export default function FileTopBar({
         <div className="relative flex-1">
           <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 dark:text-zinc-500" />
           <input
+            ref={searchInputRef}
             type="text"
             placeholder={
               isContentSearch
-                ? 'Grep file content in folder...'
+                ? 'Grep file content in folder... (Alt+R to switch)'
                 : isRecursiveSearch
-                ? 'Search files recursively...'
-                : 'Filter current folder...'
+                ? 'Search files recursively... (Alt+R to switch)'
+                : 'Filter current folder... (/ or Ctrl+F)'
             }
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}

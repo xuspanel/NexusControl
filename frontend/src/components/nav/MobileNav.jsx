@@ -37,8 +37,10 @@ export default function MobileNav({
   // Secondary items
   const secondaryItems = allowedItems.filter(item => !item.primaryMobile);
 
-  const cpuPercent = telemetry?.cpu?.percent ?? 0;
-  const memPercent = telemetry?.memory?.percent ?? 0;
+  const rawCpu = Number(telemetry?.cpu?.usage ?? telemetry?.cpu?.percent ?? 0);
+  const rawMem = Number(telemetry?.memory?.usedPct ?? telemetry?.memory?.percent ?? 0);
+  const cpuPercent = Number.isFinite(rawCpu) ? parseFloat(rawCpu.toFixed(1)) : 0;
+  const memPercent = Number.isFinite(rawMem) ? parseFloat(rawMem.toFixed(1)) : 0;
 
   const handleSelectPrimary = (id) => {
     setIsMoreOpen(false);

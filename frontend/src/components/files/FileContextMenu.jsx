@@ -20,6 +20,9 @@ import {
   Image as ImageIcon,
   Eye,
   FolderInput,
+  Info,
+  Pin,
+  PinOff,
   X
 } from 'lucide-react';
 import { getFileIcon, isImageFile, isPdfFile } from './fileIcons';
@@ -48,7 +51,12 @@ export default function FileContextMenu({
   onPermanentDelete,
   onCreateFolder,
   onCreateFile,
-  onRefresh
+  onRefresh,
+  onDetails,
+  isPinned = false,
+  onTogglePin,
+  pinnedCount = 0,
+  maxPins = 8
 }) {
   const menuRef = useRef(null);
   const [isMobile, setIsMobile] = useState(
@@ -361,6 +369,66 @@ export default function FileContextMenu({
             <Archive className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
             <span>Compress to Archive</span>
           </button>
+
+          {!isMultiple && (
+            <>
+              {targetItem.isDirectory && onTogglePin && (
+                <button
+                  onClick={() => {
+                    onClose();
+                    onTogglePin(targetItem);
+                  }}
+                  title={
+                    isPinned
+                      ? 'Remove folder from Quick Access sidebar'
+                      : pinnedCount >= maxPins
+                      ? `Quick Access limit reached (${pinnedCount}/${maxPins})`
+                      : `Pin folder to Quick Access (${pinnedCount}/${maxPins})`
+                  }
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 sm:py-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white transition-colors text-left rounded-lg sm:rounded ${
+                    isMobile ? 'min-h-[44px] text-sm' : 'text-xs'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {isPinned ? (
+                      <PinOff className="w-4 h-4 text-amber-500 shrink-0" />
+                    ) : (
+                      <Pin className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {isPinned ? 'Remove from Quick Access' : 'Add to Quick Access'}
+                    </span>
+                  </div>
+                  {!isPinned && (
+                    <span
+                      className={`text-[10px] font-mono shrink-0 ${
+                        pinnedCount >= maxPins
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-zinc-400 dark:text-zinc-500'
+                      }`}
+                    >
+                      {pinnedCount}/{maxPins}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {onDetails && (
+                <button
+                  onClick={() => {
+                    onClose();
+                    onDetails(targetItem);
+                  }}
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 sm:py-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white transition-colors text-left rounded-lg sm:rounded ${
+                    isMobile ? 'min-h-[44px] text-sm' : 'text-xs'
+                  }`}
+                >
+                  <Info className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span>Details</span>
+                </button>
+              )}
+            </>
+          )}
 
           <div className="my-1 border-t border-zinc-200 dark:border-zinc-800/80" />
 

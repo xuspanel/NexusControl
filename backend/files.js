@@ -1,7 +1,7 @@
 const fsp = require('node:fs/promises');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const mime = require('mime-types');
 const tasks = require('./tasks');
 
@@ -65,6 +65,78 @@ function formatOctalMode(mode) {
   return '0' + (mode & 0o777).toString(8);
 }
 
+function formatBytes(bytes) {
+  if (bytes === undefined || bytes === null || Number.isNaN(bytes) || bytes < 0) return '0 B';
+  if (bytes === 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  const exp = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const value = bytes / Math.pow(1024, exp);
+  return `${exp === 0 ? value : value.toFixed(2)} ${units[exp]}`;
+}
+
+// On-demand directory size calculation via native `du -sb` with timeout & cancellation hook
+async function calculateFolderSize(targetPath, { timeoutMs = 15000, onChild } = {}) {
+  const normPath = sanitizePath(targetPath);
+  const lstat = await fsp.lstat(normPath);
+  if (!lstat.isDirectory()) {
+    const err = new Error(`Path '${normPath}' is not a directory.`);
+    err.status = 400;
+    throw err;
+  }
+
+  return new Promise((resolve, reject) => {
+    let timedOut = false;
+    let settled = false;
+
+    const child = execFile(
+      'du',
+      ['-sb', normPath],
+      { timeout: timeoutMs, killSignal: 'SIGTERM', maxBuffer: 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+
+        if (timedOut || (err && (err.killed || err.code === 'ETIMEDOUT'))) {
+          const timeoutErr = new Error('Folder is too large to calculate within 15s');
+          timeoutErr.status = 408;
+          timeoutErr.code = 'ETIMEDOUT';
+          return reject(timeoutErr);
+        }
+
+        const match = String(stdout || '').trim().match(/^(\d+)\s+/);
+        if (match) {
+          const bytes = Number(match[1]);
+          return resolve({
+            path: normPath,
+            bytes,
+            formatted: formatBytes(bytes)
+          });
+        }
+
+        if (err) {
+          return reject(new Error(stderr?.trim() || err.message || 'Failed to calculate folder size.'));
+        }
+
+        return reject(new Error('Unable to parse folder size output.'));
+      }
+    );
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (!child.killed) {
+        try { child.kill('SIGTERM'); } catch {}
+      }
+    }, timeoutMs);
+
+    if (typeof onChild === 'function') {
+      onChild(child, () => {
+        clearTimeout(timer);
+      });
+    }
+  });
+}
+
 // Sanitize path to prevent malformed directory traversal
 function sanitizePath(inputPath) {
   if (!inputPath || typeof inputPath !== 'string') return '/';
@@ -113,6 +185,57 @@ function generateHexDump(buffer, maxBytes = 4096) {
   }
 
   return rows;
+}
+
+// Get detailed filesystem metadata for a single path (uses lstat so symlinks are preserved)
+async function getItemStat(targetPath) {
+  const normPath = sanitizePath(targetPath);
+  const lstat = await fsp.lstat(normPath);
+
+  const isDirectory = lstat.isDirectory();
+  const isFile = lstat.isFile();
+  const isSymbolicLink = lstat.isSymbolicLink();
+
+  let type = 'Unknown';
+  if (isDirectory) type = 'Directory';
+  else if (isFile) type = 'File';
+  else if (isSymbolicLink) type = 'Symlink';
+  else if (lstat.isSocket()) type = 'Socket';
+  else if (lstat.isFIFO()) type = 'FIFO';
+  else if (lstat.isBlockDevice()) type = 'Block Device';
+  else if (lstat.isCharacterDevice()) type = 'Character Device';
+
+  let symlinkTarget = null;
+  if (isSymbolicLink) {
+    try {
+      symlinkTarget = await fsp.readlink(normPath);
+    } catch {}
+  }
+
+  const name = normPath === '/' ? '/' : path.basename(normPath);
+  const mimeType = mime.lookup(name) || (isDirectory ? 'inode/directory' : 'application/octet-stream');
+
+  return {
+    name,
+    path: normPath,
+    type,
+    isDirectory,
+    isFile,
+    isSymbolicLink,
+    symlinkTarget,
+    size: lstat.size,
+    permissions: formatPermissions(lstat.mode, isDirectory, isSymbolicLink),
+    octalMode: formatOctalMode(lstat.mode),
+    uid: lstat.uid,
+    gid: lstat.gid,
+    owner: getUserName(lstat.uid),
+    group: getGroupName(lstat.gid),
+    mtime: lstat.mtime ? lstat.mtime.toISOString() : null,
+    atime: lstat.atime ? lstat.atime.toISOString() : null,
+    birthtime: lstat.birthtime && lstat.birthtimeMs > 0 ? lstat.birthtime.toISOString() : null,
+    ctime: lstat.ctime ? lstat.ctime.toISOString() : null,
+    mimeType
+  };
 }
 
 // List Directory with rich metadata
@@ -697,8 +820,11 @@ module.exports = {
   sanitizePath,
   formatPermissions,
   formatOctalMode,
+  formatBytes,
   getUserName,
   getGroupName,
+  getItemStat,
+  calculateFolderSize,
   listDirectory,
   readFileContent,
   writeFileContent,

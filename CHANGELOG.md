@@ -5,6 +5,21 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.15.5] - 2026-12-03
+
+### Overview & Telemetry
+- **Live Process Manager Redesign (`frontend/src/components/ProcessManager.jsx`):** Refactored the header and toolbar into a 2-tier layout with a live process count badge, fluid search bar with clear (`X`) button, CPU%/RAM% sort toggle, and a constrained `max-h-[420px]` scrollable table with sticky headers.
+- **Service Supervisor Symmetry (`frontend/src/components/ServiceSupervisor.jsx`):** Aligned `ServiceSupervisor.jsx` with `ProcessManager.jsx` (`nx-card p-5 flex flex-col`, matching 2-tier header + search/status filter bar, and constrained `max-h-[420px]` scrollable body) so Overview cards stay visually balanced side by side.
+- **Top Navigation Live Telemetry Fix (`frontend/src/components/nav/TopHeader.jsx`, `frontend/src/components/nav/MobileNav.jsx`):** Fixed `CPU%` and `RAM%` telemetry bindings to read live `telemetry.cpu.usage` and `telemetry.memory.usedPct` instead of displaying `0%`.
+
+### File Manager Productivity & UX
+- **Keyboard Shortcuts Overhaul & Updated Guide (`FileManager.jsx`, `KeyboardShortcutsModal.jsx`):** Fixed `Enter` to open selected files/folders (including when focus is on row checkboxes) and added a full shortcut suite (`N`, `Shift+N`, `P`/`Alt+D`, `/`/`Ctrl+F`, `Alt+R` even while search is focused, `Alt+ArrowLeft/Right/Up`, `Backspace`, `V`, `.`/`H`, `F`, `?`, `Escape`) with a grouped Keyboard Shortcuts Guide modal.
+- **Multi-Select Bulk Actions Menu (`FileTopBar.jsx`, `CopyToModal.jsx`, `ChmodModal.jsx`, `backend/filesRouter.js`):** Replaced the standalone "Copy To" button with a toggleable **Actions (N)** bulk operations dropdown supporting **Copy to...**, **Move to...**, **Compress (.tar.gz / .zip)**, **Download** (single file or streamed bundle via `POST /api/files/download-batch`), **Permissions (chmod)** (single & batch `paths`), and destructive **Delete Selected** guarded by `ConfirmModal`.
+- **Full-Screen File Manager Mode (`FileTopBar.jsx`, `FileManager.jsx`):** Added a toolbar Full-Screen toggle (`Maximize2` / `Minimize2`) and `F` / `Escape` keyboard control expanding the File Manager to a `fixed inset-0 z-40` viewport overlay while keeping all modals and menus above at `z-50`.
+- **Item Details Modal & On-Demand Directory Size (`FileDetailsModal.jsx`, `backend/files.js`, `backend/filesRouter.js`):** Added right-click **Details** backed by `GET /api/files/stat` (Name, Full Path with one-click Copy, Type/MIME, Symlink target, Size, symbolic & octal Permissions, Owner/Group UID/GID, Modified/Accessed/Created timestamps) and on-demand directory size calculation via `GET /api/files/folder-size` (`du -sb` via `execFile`, 15s timeout returning `408`, and `SIGTERM` abort on modal close / disconnect).
+- **Custom Quick Access Pins (`FileContextMenu.jsx`, `FileSidebar.jsx`):** Added directory-only **Add to Quick Access** / **Remove from Quick Access** persisted in `localStorage` (`nx_fm_quick_access`, capped at 8 custom folders with `X/8` counter and hover-visible unpin controls).
+- **Drag-and-Drop File Upload Overlay & Live Progress Tray (`FileManager.jsx`):** Added a flicker-free `dragCounter` drop overlay (`Drop files to upload` + active target directory) working in both standard and Full-Screen modes, directory drop guard toast, and chunked `XMLHttpRequest` uploads (`xhr.upload.onprogress`) with a dismissible bottom-right **Upload Progress Tray** and per-file cancel controls.
+
 ## [v1.15.4] - 2026-12-02
 
 ### Fixed

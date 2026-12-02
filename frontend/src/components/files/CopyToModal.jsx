@@ -8,8 +8,10 @@ export default function CopyToModal({
   itemsToCopy = [],
   currentPath = '/',
   token,
-  onConfirm
+  onConfirm,
+  mode = 'copy'
 }) {
+  const isMove = mode === 'move';
   const [destinationPath, setDestinationPath] = useState(currentPath);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -47,7 +49,7 @@ export default function CopyToModal({
     try {
       await onConfirm(destinationPath.trim());
     } catch (err) {
-      setError(err.message || 'Copy operation failed');
+      setError(err.message || (isMove ? 'Move operation failed' : 'Copy operation failed'));
       setIsSubmitting(false);
     }
   };
@@ -58,9 +60,9 @@ export default function CopyToModal({
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-zinc-200 dark:border-zinc-800">
           <div className="flex items-center gap-2">
-            <FolderInput className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+            <FolderInput className={`w-5 h-5 ${isMove ? 'text-emerald-600 dark:text-emerald-400' : 'text-blue-600 dark:text-blue-400'}`} />
             <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Copy To Directory
+              {isMove ? 'Move To Directory' : 'Copy To Directory'}
             </h3>
           </div>
           <button
@@ -76,7 +78,7 @@ export default function CopyToModal({
         <div className="bg-zinc-50 dark:bg-zinc-900/50 p-3 rounded-lg border border-zinc-200 dark:border-zinc-800/80 space-y-2">
           <div className="flex items-center justify-between text-xs">
             <span className="text-zinc-600 dark:text-zinc-400">
-              Copying <strong className="text-zinc-900 dark:text-zinc-100">{count}</strong> {count === 1 ? 'item' : 'items'}:
+              {isMove ? 'Moving' : 'Copying'} <strong className="text-zinc-900 dark:text-zinc-100">{count}</strong> {count === 1 ? 'item' : 'items'}:
             </span>
           </div>
           <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
@@ -138,17 +140,21 @@ export default function CopyToModal({
             type="button"
             onClick={handleSubmit}
             disabled={isSubmitting || !destinationPath.trim()}
-            className="px-4 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white flex items-center gap-1.5 disabled:opacity-50 transition-colors shadow-sm"
+            className={`px-4 py-1.5 rounded-lg text-xs font-medium text-white flex items-center gap-1.5 disabled:opacity-50 transition-colors shadow-sm ${
+              isMove
+                ? 'bg-emerald-600 hover:bg-emerald-500'
+                : 'bg-blue-600 hover:bg-blue-500'
+            }`}
           >
             {isSubmitting ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Copying...</span>
+                <span>{isMove ? 'Moving...' : 'Copying...'}</span>
               </>
             ) : (
               <>
-                <Copy className="w-3.5 h-3.5" />
-                <span>Confirm Copy</span>
+                {isMove ? <FolderInput className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{isMove ? 'Confirm Move' : 'Confirm Copy'}</span>
               </>
             )}
           </button>

@@ -3,13 +3,19 @@ import { Shield, X, Check } from 'lucide-react';
 
 export default function ChmodModal({
   item,
+  items,
   token,
   onClose,
   onSuccess,
   onShowToast
 }) {
+  const targetItems = Array.isArray(items) && items.length > 0 ? items : item ? [item] : [];
+  const isBatch = targetItems.length > 1;
+  const primaryItem = targetItems[0] || item;
+  const hasDirectory = targetItems.some((it) => it?.isDirectory);
+
   // Parse initial octal mode (e.g., '0755' -> '755')
-  const initialOctal = (item?.octalMode || '0644').slice(-3);
+  const initialOctal = (primaryItem?.octalMode || '0644').slice(-3);
 
   const [uR, setUR] = useState(Boolean(parseInt(initialOctal[0], 8) & 4));
   const [uW, setUW] = useState(Boolean(parseInt(initialOctal[0], 8) & 2));
@@ -38,25 +44,39 @@ export default function ChmodModal({
     `${oR ? 'r' : '-'}${oW ? 'w' : '-'}${oX ? 'x' : '-'}`;
 
   const handleApply = async () => {
+    if (targetItems.length === 0) return;
     setIsSubmitting(true);
     try {
+      const payload = isBatch
+        ? {
+            paths: targetItems.map((it) => it.path),
+            mode: octalString,
+            recursive: hasDirectory ? recursive : false
+          }
+        : {
+            path: primaryItem.path,
+            mode: octalString,
+            recursive: primaryItem.isDirectory ? recursive : false
+          };
+
       const res = await fetch('/api/files/chmod', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({
-          path: item.path,
-          mode: octalString,
-          recursive: item.isDirectory ? recursive : false
-        })
+        body: JSON.stringify(payload)
       });
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to change permissions');
 
-      onShowToast?.(`Permissions updated to ${octalString}`, 'success');
+      onShowToast?.(
+        isBatch
+          ? `Permissions updated to 0${octalString} for ${targetItems.length} items`
+          : `Permissions updated to 0${octalString}`,
+        'success'
+      );
       onSuccess?.();
       onClose();
     } catch (err) {
@@ -80,7 +100,7 @@ export default function ChmodModal({
         </div>
 
         <div className="text-xs text-zinc-700 dark:text-zinc-400 font-mono truncate bg-zinc-100 dark:bg-zinc-900/60 p-2 rounded border border-zinc-200 dark:border-zinc-800">
-          {item?.path}
+          {isBatch ? `${targetItems.length} items selected` : primaryItem?.path}
         </div>
 
         {/* Matrix */}
@@ -190,7 +210,7 @@ export default function ChmodModal({
           </div>
         </div>
 
-        {item?.isDirectory && (
+        {hasDirectory && (
           <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
             <input
               type="checkbox"

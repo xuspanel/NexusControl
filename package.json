@@ -1,6 +1,6 @@
 {
   "name": "nexuscontrol",
-  "version": "1.15.4",
+  "version": "1.15.5",
   "description": "Enterprise VPS Monitoring & Operations Dashboard",
   "main": "backend/server.js",
   "scripts": {
@@ -9,7 +9,12 @@
     "generate-test": "node scripts/generate-test.js",
     "build:frontend": "cd frontend && npm run build"
   },
-  "keywords": ["vps", "monitoring", "dashboard", "telemetry"],
+  "keywords": [
+    "vps",
+    "monitoring",
+    "dashboard",
+    "telemetry"
+  ],
   "author": "",
   "license": "ISC"
 }

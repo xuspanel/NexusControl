@@ -118,6 +118,12 @@ function addPreset({ title, command, category = 'Custom', description = '' }) {
 
 function deletePreset(id) {
   if (!id) throw new Error('id is required.');
+  const existing = getByIdStmt.get(id);
+  if (existing && existing.is_default) {
+    const err = new Error('Built-in system presets cannot be deleted.');
+    err.status = 403;
+    throw err;
+  }
   deleteStmt.run(id);
   return { success: true, id };
 }

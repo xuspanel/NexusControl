@@ -175,6 +175,49 @@ router.get('/jobs/:jobId', (req, res) => {
   }
 });
 
+// 4b. GET /nginx-config/:domain: Resolve and read active Nginx .conf for any SSL domain (managed or brownfield)
+router.get('/nginx-config/:domain', (req, res) => {
+  try {
+    const { domain } = req.params;
+    const data = vhostEngine.readNginxConfigForDomain(domain);
+    res.json(data);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+// 4c. PUT /nginx-config/:domain: Validate (nginx -t), save, auto-rollback on error, reload, and audit log
+router.put('/nginx-config/:domain', async (req, res) => {
+  try {
+    const { domain } = req.params;
+    const { content } = req.body || {};
+    const result = await vhostEngine.saveNginxConfigForDomain(domain, content);
+
+    auditLogger.logEvent({
+      action: 'NGINX_CONFIG_EDIT',
+      user: req.user?.username || 'root',
+      ip: req.clientIp || req.ip || '127.0.0.1',
+      userAgent: req.headers['user-agent'] || 'NexusControl-Client',
+      targetResource: `nginx:${result.domain}`,
+      payload: {
+        domain: result.domain,
+        filePath: result.filePath,
+        managed: result.managed,
+        success: true
+      }
+    });
+
+    res.json(result);
+  } catch (err) {
+    const status = err.status || (err.nginxStderr ? 400 : 500);
+    res.status(status).json({
+      error: err.message,
+      nginxStderr: err.nginxStderr || null,
+      rolledBack: Boolean(err.rolledBack)
+    });
+  }
+});
+
 // 5. POST /provision: Enqueue Let's Encrypt certificate provisioning job (Async 202 Accepted)
 router.post('/provision', async (req, res) => {
   try {

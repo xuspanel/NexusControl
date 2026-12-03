@@ -1,6 +1,7 @@
 const pty = require('node-pty');
 const crypto = require('node:crypto');
 const { randomUUID } = crypto;
+const auditLogger = require('./auditLogger');
 
 class OutputRingBuffer {
   constructor(maxBytes = 256 * 1024) { // 256 KB buffer
@@ -37,7 +38,21 @@ class TerminalSessionManager {
     this.SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours persistence
   }
 
+  getMaxSessions() {
+    const parsed = parseInt(process.env.MAX_TERMINAL_SESSIONS || '10', 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 10;
+  }
+
   createSession(options = {}) {
+    const maxSessions = this.getMaxSessions();
+    const activeCount = Array.from(this.sessions.values()).filter((s) => s.isAlive).length;
+    if (activeCount >= maxSessions) {
+      const err = new Error(`Maximum concurrent terminal sessions (${maxSessions}) reached. Close an existing session first.`);
+      err.code = 'MAX_SESSIONS_REACHED';
+      err.status = 429;
+      throw err;
+    }
+
     const sessionId = options.sessionId || randomUUID();
     const cols = parseInt(options.cols, 10) || 80;
     const rows = parseInt(options.rows, 10) || 24;
@@ -93,8 +108,21 @@ class TerminalSessionManager {
 
     ptyProcess.onExit(({ exitCode, signal }) => {
       console.log(`[PTY EXIT] Session ${sessionId} exited (code: ${exitCode}, signal: ${signal})`);
+      const wasTracked = this.sessions.has(sessionId);
       session.isAlive = false;
-      this.destroySession(sessionId);
+      if (wasTracked) {
+        try {
+          auditLogger.logEvent({
+            action: 'TERMINAL_SESSION_CLOSE',
+            user: 'system',
+            ip: '127.0.0.1',
+            userAgent: 'PTY',
+            targetResource: sessionId,
+            payload: { reason: 'process_exit', exitCode, signal }
+          });
+        } catch {}
+        this.destroySession(sessionId, { exitCode, signal, reason: 'process_exit' });
+      }
     });
 
     this.sessions.set(sessionId, session);
@@ -158,7 +186,17 @@ class TerminalSessionManager {
       console.log(`[PTY PERSISTENCE] Session ${sessionId} idle. 24h TTL timer started.`);
       session.ttlTimer = setTimeout(() => {
         console.log(`[PTY TTL EXPIRED] Killing idle session ${sessionId} after 24 hours.`);
-        this.destroySession(sessionId);
+        try {
+          auditLogger.logEvent({
+            action: 'TERMINAL_SESSION_CLOSE',
+            user: 'system',
+            ip: '127.0.0.1',
+            userAgent: 'PTY_TTL',
+            targetResource: sessionId,
+            payload: { reason: 'ttl_expired' }
+          });
+        } catch {}
+        this.destroySession(sessionId, { reason: 'ttl_expired' });
       }, this.SESSION_TTL_MS);
     }
   }
@@ -188,7 +226,7 @@ class TerminalSessionManager {
     return false;
   }
 
-  destroySession(sessionId) {
+  destroySession(sessionId, meta = {}) {
     const session = this.getSession(sessionId);
     if (!session) return false;
 
@@ -197,26 +235,48 @@ class TerminalSessionManager {
       session.ttlTimer = null;
     }
 
+    // Remove from map first so re-entrant ptyProcess.onExit does not double-log or double-destroy
+    this.sessions.delete(sessionId);
+
     // Inform clients session was closed
+    const closedPayload = JSON.stringify({
+      type: 'session_closed',
+      sessionId,
+      exitCode: meta.exitCode,
+      signal: meta.signal,
+      reason: meta.reason || 'closed'
+    });
     for (const client of session.clients) {
       if (client.readyState === 1) {
         try {
-          client.send(JSON.stringify({ type: 'session_closed', sessionId }));
-          client.close();
+          client._closedByServer = true;
+          client.send(closedPayload);
+          client.close(1000, 'Session closed');
         } catch {}
       }
     }
     session.clients.clear();
 
     if (session.isAlive && session.ptyProcess) {
+      session.isAlive = false;
       try {
         session.ptyProcess.kill();
       } catch {}
     }
 
-    this.sessions.delete(sessionId);
     console.log(`[PTY DESTROYED] Session ${sessionId} cleaned up.`);
     return true;
+  }
+
+  destroyAllSessions() {
+    const ids = Array.from(this.sessions.keys());
+    let destroyed = 0;
+    for (const id of ids) {
+      if (this.destroySession(id, { reason: 'server_shutdown' })) {
+        destroyed++;
+      }
+    }
+    return destroyed;
   }
 
   listSessions() {

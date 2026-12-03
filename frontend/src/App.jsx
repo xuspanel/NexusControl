@@ -292,7 +292,7 @@ export default function App() {
             />
           </main>
         ) : activeTab === 'terminal' ? (
-          <main className="max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 flex flex-col h-[calc(100dvh-5rem)]">
+          <main className="max-w-7xl w-full mx-auto px-0 py-0 sm:px-6 lg:px-8 sm:py-4 flex flex-col h-[calc(100dvh-4rem)] sm:h-[calc(100dvh-5rem)]">
             <TerminalView
               token={token}
               onShowToast={showToast}

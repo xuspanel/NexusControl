@@ -19,6 +19,7 @@ const filesRouter = require('./filesRouter');
 const trash = require('./trash');
 const uploadEngine = require('./upload');
 const terminalRouter = require('./terminalRouter');
+const terminalSessions = require('./terminalSessions');
 const { setupTerminalWebSocket } = require('./terminalWs');
 const ipWhitelist = require('./ipWhitelist');
 const { ipWhitelistMiddleware } = ipWhitelist;
@@ -829,6 +830,24 @@ if (process.env.NODE_ENV !== 'test' && require.main === module) {
     console.log(`[OS-Adapter] Detected OS: ${osAdapter.OS_PRETTY_NAME} (${osAdapter.OS_FAMILY.toUpperCase()} family) - systemd: ${osAdapter.isSystemdAvailable() ? 'available' : 'unavailable'}`);
     console.log(`NexusControl Hardened Backend daemon listening on http://${HOST}:${PORT}`);
   });
+
+  const handleGracefulShutdown = (signal) => {
+    console.log(`[NexusControl] Received ${signal}. Cleaning up active terminal PTY sessions...`);
+    try {
+      const cleaned = terminalSessions.destroyAllSessions();
+      console.log(`[NexusControl] Destroyed ${cleaned} active PTY session(s).`);
+    } catch (err) {
+      console.error('[NexusControl] Error destroying PTY sessions on shutdown:', err.message);
+    }
+    server.close(() => {
+      process.exit(0);
+    });
+    // Force exit after 3s if keepalive connections linger
+    setTimeout(() => process.exit(0), 3000).unref();
+  };
+
+  process.on('SIGTERM', () => handleGracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => handleGracefulShutdown('SIGINT'));
 }
 
 module.exports = { app, server };

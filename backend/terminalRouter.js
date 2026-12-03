@@ -1,6 +1,7 @@
 const express = require('express');
 const terminalSessions = require('./terminalSessions');
 const terminalPresets = require('./terminalPresets');
+const auditLogger = require('./auditLogger');
 
 const router = express.Router();
 
@@ -35,7 +36,7 @@ router.delete('/presets/:id', (req, res) => {
     const result = terminalPresets.deletePreset(id);
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 
@@ -62,7 +63,7 @@ router.post('/sessions', (req, res) => {
       createdAt: session.createdAt
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 
@@ -70,8 +71,18 @@ router.post('/sessions', (req, res) => {
 router.delete('/sessions/:id', (req, res) => {
   try {
     const { id } = req.params;
-    terminalSessions.destroySession(id);
-    res.json({ success: true, id });
+    const killed = terminalSessions.destroySession(id, { reason: 'killed' });
+    if (killed) {
+      auditLogger.logEvent({
+        action: 'TERMINAL_SESSION_KILL',
+        user: req.user?.username || 'root',
+        ip: req.clientIp || req.ip || '127.0.0.1',
+        userAgent: req.headers['user-agent'] || 'REST',
+        targetResource: id,
+        payload: { via: 'rest_api' }
+      });
+    }
+    res.json({ success: true, id, killed });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

@@ -407,7 +407,7 @@ export default function VHostView({ token, onShowToast }) {
                           <button
                             onClick={() => handleViewConfig(vhost)}
                             className="p-1.5 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
-                            title="View Nginx Config"
+                            title="View & Edit Nginx Config"
                           >
                             <FileCode2 className="w-4 h-4" />
                           </button>
@@ -439,11 +439,14 @@ export default function VHostView({ token, onShowToast }) {
         onShowToast={onShowToast}
       />
 
-      {/* Monaco Config Viewer Modal */}
+      {/* Shared Nginx Config Viewer & Editor Modal */}
       <VHostConfigModal
         isOpen={!!configModalVHost}
         onClose={() => setConfigModalVHost(null)}
         vhost={configModalVHost}
+        token={token}
+        endpointMode="vhost"
+        onSaved={() => fetchVHosts(true)}
         onShowToast={onShowToast}
       />
 

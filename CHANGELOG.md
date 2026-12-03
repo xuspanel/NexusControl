@@ -5,6 +5,20 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.15.6] - 2026-12-03
+
+### Terminal Subsystem — Desktop, Mobile & Security Overhaul
+- **Search, PTY Cleanup & Connection Stability (`TerminalView.jsx`, `TerminalActionBar.jsx`):** Fixed broken in-terminal search by separating `onToggleSearch` from `onSearch` (wiring `Ctrl+Shift+F` / `Cmd+Shift+F`, Match Case, and `Escape`), terminated orphaned backend `bash` PTYs on tab close (`kill` / `DELETE /api/terminal/sessions/:id`), added a `25s` WebSocket keepalive heartbeat (`ping`/`pong`), exponential backoff auto-reconnect (`1s–8s`, max 5 attempts), and inline `session_closed` notices.
+- **Presets Protection & Native Dialog Replacement (`PresetsDropdown.jsx`, `terminalPresets.js`, `terminalRouter.js`):** Fixed `is_default` vs `is_builtin` detection so built-in presets are badged and protected from deletion (with backend HTTP `403` enforcement), and replaced native `window.confirm()` / `window.alert()` with `<ConfirmModal>` and `onShowToast`.
+- **Desktop Workspace Polish (`TerminalView.jsx`, `TerminalActionBar.jsx`):** Added Full-Screen mode (`Maximize2`/`Minimize2` overlay), persisted Font Size controls (`11px–20px`, `nexus_terminal_font_size`), inline double-click tab renaming with monotonic `bash #N` numbering, Copy/Paste buttons + `Ctrl+Shift+C`/`V` shortcuts, and `h-full flex-1 min-h-0` container fit.
+- **Mobile & Tablet Native-Grade UX (`App.jsx`, `TerminalView.jsx`, `TerminalActionBar.jsx`, `VirtualTouchBar.jsx`):** Added `window.visualViewport` soft-keyboard-aware resizing with `60ms` debounced `fitAddon.fit()` + `resize`, `.xterm-helper-textarea` mobile input hygiene (`autocorrect="off"`, `autocapitalize="none"`, `spellcheck="false"`, `enterkeyhint="send"`), responsive `11px` mobile default font size, compact `< md` toolbar with `MoreVertical` overflow menu and `36px` touch targets, focus-safe `VirtualTouchBar` with ref-backed sticky one-shot `CTRL`/`ALT` modifiers (IME-safe) and one-tap `nano` keys (`^X`, `^O`, `^W`, `^K`, `^U`), and a floating **↓ Bottom** scroll pill.
+- **Transport & PTY Lifecycle Hardening (`terminalWs.js`, `terminalSessions.js`, `terminalRouter.js`, `server.js`):** Moved JWT auth to `Sec-WebSocket-Protocol` (`['nexus-terminal', token]`) eliminating `?token=` query string leakage, enforced `MAX_TERMINAL_SESSIONS` (default `10`, HTTP `429` / WS `4029`), added `TERMINAL_SESSION_CLOSE` and `TERMINAL_SESSION_KILL` audit events, and wired `destroyAllSessions()` on `SIGTERM`/`SIGINT`.
+
+### SSL & Let's Encrypt Engine — Shared Nginx Config Viewer & Editor
+- **Managed & Brownfield Config Resolution (`backend/vhostEngine.js`, `backend/sslRouter.js`, `backend/vhostRouter.js`):** Added `findNginxConfigForDomain`, `readNginxConfigForDomain`, and `saveNginxConfigForDomain` resolving both NexusControl-managed (`nexus_vhost_<domain>.conf`) and external/brownfield configs across `NGINX_CONF_DIR` and `/etc/nginx/sites-enabled` with strict path-boundary/symlink guards (`GET`/`PUT /api/ssl/nginx-config/:domain` and `/api/vhosts/:domain/config`).
+- **Atomic Validation, Rollback & Audit Logging:** Every save creates a pre-change `.bak` backup outside Nginx include directories, runs `nginx -t`, automatically rolls back on syntax failure returning the exact `nginxStderr` without reloading, reloads Nginx on pass, and logs `NGINX_CONFIG_EDIT` to the SHA-256 audit ledger.
+- **Shared Editable Monaco Modal (`VHostConfigModal.jsx`, `SslView.jsx`, `VHostView.jsx`):** Upgraded `VHostConfigModal.jsx` into an editable Monaco Config Editor (`Ctrl+S`, Dark/Light synced, `Managed` vs `External / Brownfield` badges, Copy, Reset, inline rollback error banner, graceful 404 empty state) and added an **Nginx** config action button next to every domain in **SSL & Let's Encrypt Engine** and **Domains & Proxy**.
+
 ## [1.15.5] - 2026-12-03
 
 ### Overview & Telemetry

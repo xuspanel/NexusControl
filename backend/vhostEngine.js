@@ -20,8 +20,67 @@ function execFileAsync(cmd, args, opts = {}) {
 }
 
 const NGINX_CONF_DIR = process.env.NGINX_CONF_DIR || '/etc/nginx/conf.d';
+const NGINX_SITES_ENABLED_DIR = process.env.NGINX_SITES_ENABLED_DIR || '/etc/nginx/sites-enabled';
+const NGINX_SITES_AVAILABLE_DIR = process.env.NGINX_SITES_AVAILABLE_DIR || '/etc/nginx/sites-available';
 const TMP_STAGE_FILE = process.env.TMP_STAGE_FILE || '/tmp/nexus_vhost_stage.conf';
 const SIGNATURE_HEADER = '# Managed by NexusControl - Do Not Edit Manually Outside UI';
+
+function getActiveNginxConfDir() {
+  return process.env.NGINX_CONF_DIR || NGINX_CONF_DIR;
+}
+
+function getActiveSitesEnabledDir() {
+  return process.env.NGINX_SITES_ENABLED_DIR || NGINX_SITES_ENABLED_DIR;
+}
+
+function getActiveSitesAvailableDir() {
+  return process.env.NGINX_SITES_AVAILABLE_DIR || NGINX_SITES_AVAILABLE_DIR;
+}
+
+function isPathInsideDir(targetPath, baseDir) {
+  const normBase = path.resolve(baseDir);
+  const normTarget = path.resolve(targetPath);
+  return normTarget === normBase || normTarget.startsWith(normBase.endsWith(path.sep) ? normBase : normBase + path.sep);
+}
+
+/**
+ * Strictly enforce that a resolved Nginx config file stays inside allowed Nginx directories
+ */
+function assertSafeNginxConfigPath(filePath) {
+  if (!filePath || typeof filePath !== 'string' || filePath.includes('\0')) {
+    const err = new Error('Forbidden: Invalid Nginx configuration path.');
+    err.status = 403;
+    throw err;
+  }
+
+  const allowedDirs = [
+    path.resolve(getActiveNginxConfDir()),
+    path.resolve(getActiveSitesEnabledDir())
+  ];
+
+  const normPath = path.resolve(filePath);
+  const insideDirect = allowedDirs.some((dir) => isPathInsideDir(normPath, dir));
+  if (!insideDirect) {
+    const err = new Error('Forbidden: Nginx configuration path is outside allowed directories.');
+    err.status = 403;
+    throw err;
+  }
+
+  // If the file is a symlink (common in /etc/nginx/sites-enabled -> sites-available), ensure realpath also stays inside allowed dirs
+  try {
+    const real = fs.realpathSync(normPath);
+    const allowedRealDirs = [...allowedDirs, path.resolve(getActiveSitesAvailableDir())];
+    if (!allowedRealDirs.some((dir) => isPathInsideDir(real, dir))) {
+      const err = new Error('Forbidden: Symlink target escapes allowed Nginx configuration directories.');
+      err.status = 403;
+      throw err;
+    }
+  } catch (err) {
+    if (err.status === 403) throw err;
+  }
+
+  return normPath;
+}
 
 // Dynamic IPv4 Cache (15-minute TTL, zero hardcoded personal IPs)
 const PUBLIC_IP_CACHE_TTL_MS = 15 * 60 * 1000;
@@ -708,6 +767,220 @@ async function deleteVHost(domain) {
 }
 
 /**
+ * Helper to validate a domain parameter for Nginx config lookup/edit and reject traversal payloads with 403
+ */
+function normalizeAndValidateConfigDomain(domain) {
+  const raw = String(domain || '').trim();
+  if (!raw) {
+    const err = new Error('Domain name is required.');
+    err.status = 400;
+    throw err;
+  }
+  if (raw.includes('..') || raw.includes('/') || raw.includes('\\') || raw.includes('\0')) {
+    const err = new Error('Forbidden: Path traversal detected in domain parameter.');
+    err.status = 403;
+    throw err;
+  }
+  const cleanDomain = raw.toLowerCase();
+  if (!isValidDomain(cleanDomain)) {
+    const err = new Error(`Invalid domain name format: "${cleanDomain}".`);
+    err.status = 400;
+    throw err;
+  }
+  return cleanDomain;
+}
+
+/**
+ * Scan a directory for an Nginx vHost file matching `cleanDomain` via `# Domain:` header or `server_name` token
+ */
+function scanDirectoryForDomain(dirPath, cleanDomain, { requireConfExtension = true } = {}) {
+  if (!dirPath || !fs.existsSync(dirPath)) return null;
+
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath);
+  } catch {
+    return null;
+  }
+
+  for (const file of entries) {
+    if (file.startsWith('.') || file.startsWith('nexus_vhost_stage_')) continue;
+    if (file.endsWith('.bak') || file.endsWith('.rmbak')) continue;
+    if (requireConfExtension && !file.endsWith('.conf') && !file.endsWith('.conf.disabled')) continue;
+
+    const fullPath = path.join(dirPath, file);
+    try {
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile()) continue;
+
+      const content = fs.readFileSync(fullPath, 'utf8');
+      const isManaged = content.includes(SIGNATURE_HEADER);
+      const enabled = !file.endsWith('.disabled');
+
+      const domainHeaderMatch = content.match(/^#\s*Domain:\s*(.+)$/im);
+      if (domainHeaderMatch && domainHeaderMatch[1].trim().toLowerCase() === cleanDomain) {
+        return { filePath: fullPath, enabled, isManaged, managed: isManaged };
+      }
+
+      const serverNameMatches = content.matchAll(/^\s*server_name\s+([^;]+);/gm);
+      for (const m of serverNameMatches) {
+        const tokens = m[1].trim().split(/\s+/).map((t) => t.toLowerCase());
+        if (tokens.includes(cleanDomain)) {
+          return { filePath: fullPath, enabled, isManaged, managed: isManaged };
+        }
+      }
+    } catch (_) {
+      // Skip unreadable entries
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Locate the active Nginx .conf file for any domain across both NGINX_CONF_DIR (managed + brownfield)
+ * and /etc/nginx/sites-enabled (Debian/Ubuntu brownfield sites).
+ */
+function findNginxConfigForDomain(domain) {
+  const cleanDomain = normalizeAndValidateConfigDomain(domain);
+  const confDir = getActiveNginxConfDir();
+  const sitesEnabledDir = getActiveSitesEnabledDir();
+
+  // 1. Canonical NexusControl-managed active / disabled paths
+  const activePath = path.join(confDir, `nexus_vhost_${cleanDomain}.conf`);
+  if (fs.existsSync(activePath)) {
+    let isManaged = false;
+    try {
+      isManaged = fs.readFileSync(activePath, 'utf8').slice(0, 200).includes(SIGNATURE_HEADER);
+    } catch (_) {}
+    const safePath = assertSafeNginxConfigPath(activePath);
+    return { domain: cleanDomain, filePath: safePath, enabled: true, isManaged, managed: isManaged };
+  }
+
+  const disabledPath = path.join(confDir, `nexus_vhost_${cleanDomain}.conf.disabled`);
+  if (fs.existsSync(disabledPath)) {
+    let isManaged = false;
+    try {
+      isManaged = fs.readFileSync(disabledPath, 'utf8').slice(0, 200).includes(SIGNATURE_HEADER);
+    } catch (_) {}
+    const safePath = assertSafeNginxConfigPath(disabledPath);
+    return { domain: cleanDomain, filePath: safePath, enabled: false, isManaged, managed: isManaged };
+  }
+
+  // 2. Scan conf.d for brownfield or custom-named vHosts
+  const fromConfD = scanDirectoryForDomain(confDir, cleanDomain, { requireConfExtension: true });
+  if (fromConfD) {
+    const safePath = assertSafeNginxConfigPath(fromConfD.filePath);
+    return { domain: cleanDomain, ...fromConfD, filePath: safePath };
+  }
+
+  // 3. Scan sites-enabled for Debian/Ubuntu brownfield vHosts (often without .conf extension)
+  const fromSitesEnabled = scanDirectoryForDomain(sitesEnabledDir, cleanDomain, { requireConfExtension: false });
+  if (fromSitesEnabled) {
+    const safePath = assertSafeNginxConfigPath(fromSitesEnabled.filePath);
+    return { domain: cleanDomain, ...fromSitesEnabled, filePath: safePath };
+  }
+
+  return null;
+}
+
+/**
+ * Read active Nginx .conf content for any managed or brownfield domain
+ */
+function readNginxConfigForDomain(domain) {
+  const found = findNginxConfigForDomain(domain);
+  if (!found) {
+    const cleanDomain = String(domain || '').trim().toLowerCase();
+    const err = new Error(`No active Nginx configuration file found for domain "${cleanDomain}".`);
+    err.status = 404;
+    throw err;
+  }
+
+  const safePath = assertSafeNginxConfigPath(found.filePath);
+  const content = fs.readFileSync(safePath, 'utf8');
+  return {
+    domain: found.domain,
+    filePath: safePath,
+    content,
+    managed: found.managed,
+    isManaged: found.isManaged,
+    enabled: found.enabled
+  };
+}
+
+/**
+ * Save raw Nginx .conf edits with pre-change .bak backup, `nginx -t` validation,
+ * automatic rollback on syntax failure, and graceful Nginx reload on success.
+ */
+async function saveNginxConfigForDomain(domain, newContent) {
+  const found = findNginxConfigForDomain(domain);
+  if (!found) {
+    const cleanDomain = String(domain || '').trim().toLowerCase();
+    const err = new Error(`No active Nginx configuration file found for domain "${cleanDomain}".`);
+    err.status = 404;
+    throw err;
+  }
+
+  if (typeof newContent !== 'string' || !newContent.trim()) {
+    const err = new Error('Nginx configuration content cannot be empty.');
+    err.status = 400;
+    throw err;
+  }
+
+  const safePath = assertSafeNginxConfigPath(found.filePath);
+  const originalContent = fs.readFileSync(safePath, 'utf8');
+
+  // Create pre-change .bak backup outside Nginx include directories so `nginx -t` never parses the backup
+  const safeBackupName = `${path.basename(safePath)}.${Date.now()}.bak`;
+  const backupPath = path.join(os.tmpdir(), `nexus_nginx_${safeBackupName}`);
+  fs.writeFileSync(backupPath, originalContent, 'utf8');
+
+  try {
+    // Write updated config to target file
+    fs.writeFileSync(safePath, newContent, 'utf8');
+
+    // Validate syntax via `nginx -t`
+    const testResult = await module.exports.testNginxSyntax();
+    if (!testResult.ok) {
+      // Automatic rollback from backup
+      const backupContent = fs.readFileSync(backupPath, 'utf8');
+      fs.writeFileSync(safePath, backupContent, 'utf8');
+
+      const err = new Error(`Nginx syntax validation failed (rolled back):\n${testResult.stderr || 'Unknown syntax error'}`);
+      err.status = 400;
+      err.nginxStderr = testResult.stderr || 'Nginx syntax validation failed';
+      err.rolledBack = true;
+      throw err;
+    }
+
+    // Syntax passed -> reload Nginx
+    try {
+      await module.exports.reloadNginx();
+    } catch (reloadErr) {
+      // Rollback if reload fails unexpectedly
+      const backupContent = fs.readFileSync(backupPath, 'utf8');
+      fs.writeFileSync(safePath, backupContent, 'utf8');
+      reloadErr.rolledBack = true;
+      throw reloadErr;
+    }
+
+    return {
+      success: true,
+      domain: found.domain,
+      filePath: safePath,
+      managed: found.managed,
+      isManaged: found.isManaged,
+      enabled: found.enabled,
+      content: newContent
+    };
+  } finally {
+    try {
+      if (fs.existsSync(backupPath)) fs.unlinkSync(backupPath);
+    } catch (_) {}
+  }
+}
+
+/**
  * Read raw config content of a managed virtual host
  */
 function getVHostConfig(domain) {
@@ -726,6 +999,7 @@ function getVHostConfig(domain) {
     domain: cleanDomain,
     enabled: found.enabled,
     filePath: found.filePath,
+    managed: found.isManaged,
     isManaged: found.isManaged,
     content
   };
@@ -1083,6 +1357,10 @@ module.exports = {
   detectIpSpecificNginxListen,
   renderVHostTemplate,
   findVHostFile,
+  findNginxConfigForDomain,
+  readNginxConfigForDomain,
+  saveNginxConfigForDomain,
+  assertSafeNginxConfigPath,
   vhostExists,
   createOrUpdateVHost,
   createVHost: createOrUpdateVHost,

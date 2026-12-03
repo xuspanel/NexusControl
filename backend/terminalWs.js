@@ -4,7 +4,15 @@ const terminalSessions = require('./terminalSessions');
 const auditLogger = require('./auditLogger');
 
 function setupTerminalWebSocket(server, auth, ipWhitelist) {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({
+    noServer: true,
+    handleProtocols(protocols) {
+      if (protocols && protocols.has('nexus-terminal')) {
+        return 'nexus-terminal';
+      }
+      return false;
+    }
+  });
 
   server.on('upgrade', (req, socket, head) => {
     try {
@@ -27,7 +35,23 @@ function setupTerminalWebSocket(server, auth, ipWhitelist) {
       }
 
       // 2. Authentication Token Validation
-      let token = parsedUrl.query?.token;
+      // Preferred: Sec-WebSocket-Protocol subprotocol ('nexus-terminal', <jwt>), Authorization header, or cookie;
+      // Fallback: ?token= query param for backward compatibility.
+      let token = null;
+
+      if (req.headers['sec-websocket-protocol']) {
+        const protocols = req.headers['sec-websocket-protocol']
+          .split(',')
+          .map((p) => p.trim())
+          .filter(Boolean);
+        for (const p of protocols) {
+          if (p === 'nexus-terminal') continue;
+          if (auth.verifyToken(p)) {
+            token = p;
+            break;
+          }
+        }
+      }
 
       if (!token && req.headers['authorization']) {
         const authHeader = req.headers['authorization'];
@@ -47,16 +71,8 @@ function setupTerminalWebSocket(server, auth, ipWhitelist) {
         }
       }
 
-      // Also support token passed in Sec-WebSocket-Protocol header
-      if (!token && req.headers['sec-websocket-protocol']) {
-        const protocols = req.headers['sec-websocket-protocol'].split(',').map(p => p.trim());
-        // Find if any protocol matches token format
-        for (const p of protocols) {
-          if (auth.verifyToken(p)) {
-            token = p;
-            break;
-          }
-        }
+      if (!token && parsedUrl.query?.token) {
+        token = parsedUrl.query.token;
       }
 
       const user = auth.verifyToken(token);
@@ -97,18 +113,28 @@ function setupTerminalWebSocket(server, auth, ipWhitelist) {
     const rows = parseInt(query.rows, 10) || 24;
     const title = query.title;
 
+    const forwarded = req.headers['x-forwarded-for'];
+    const clientIp = forwarded ? forwarded.split(',')[0].trim() : (req.headers['x-real-ip'] || req.socket.remoteAddress || '127.0.0.1');
+
     let session = null;
-    if (requestedSessionId) {
-      session = terminalSessions.getOrCreateSession(requestedSessionId, { cols, rows, title });
-    } else {
-      session = terminalSessions.createSession({ cols, rows, title });
+    try {
+      if (requestedSessionId) {
+        session = terminalSessions.getOrCreateSession(requestedSessionId, { cols, rows, title });
+      } else {
+        session = terminalSessions.createSession({ cols, rows, title });
+      }
+    } catch (err) {
+      console.warn(`[TERMINAL WS REJECTED] Session creation denied for ${req.user?.username || 'root'}: ${err.message}`);
+      try {
+        ws.send(JSON.stringify({ type: 'error', code: err.code || 'SESSION_ERROR', message: err.message }));
+      } catch {}
+      ws.close(err.code === 'MAX_SESSIONS_REACHED' ? 4029 : 4000, err.message.slice(0, 120));
+      return;
     }
 
     terminalSessions.attachClient(session.id, ws);
     console.log(`[TERMINAL WS CONNECTED] Client attached to session ${session.id}`);
 
-    const forwarded = req.headers['x-forwarded-for'];
-    const clientIp = forwarded ? forwarded.split(',')[0].trim() : (req.headers['x-real-ip'] || req.socket.remoteAddress || '127.0.0.1');
     auditLogger.logEvent({
       action: 'TERMINAL_SESSION_CONNECT',
       user: req.user?.username || 'root',
@@ -151,7 +177,20 @@ function setupTerminalWebSocket(server, auth, ipWhitelist) {
 
           case 'kill':
             if (msg.sessionId) {
-              terminalSessions.destroySession(msg.sessionId);
+              if (msg.sessionId === ws.sessionId) {
+                ws._killedByClient = true;
+              }
+              const killed = terminalSessions.destroySession(msg.sessionId, { reason: 'killed' });
+              if (killed) {
+                auditLogger.logEvent({
+                  action: 'TERMINAL_SESSION_KILL',
+                  user: req.user?.username || 'root',
+                  ip: clientIp,
+                  userAgent: req.headers['user-agent'] || 'WebSocket',
+                  targetResource: msg.sessionId,
+                  payload: { via: 'websocket' }
+                });
+              }
             }
             break;
 
@@ -172,6 +211,16 @@ function setupTerminalWebSocket(server, auth, ipWhitelist) {
     ws.on('close', () => {
       if (ws.sessionId) {
         terminalSessions.detachClient(ws.sessionId, ws);
+        if (!ws._killedByClient && !ws._closedByServer) {
+          auditLogger.logEvent({
+            action: 'TERMINAL_SESSION_CLOSE',
+            user: req.user?.username || 'root',
+            ip: clientIp,
+            userAgent: req.headers['user-agent'] || 'WebSocket',
+            targetResource: ws.sessionId,
+            payload: { reason: 'client_disconnect' }
+          });
+        }
       }
     });
 

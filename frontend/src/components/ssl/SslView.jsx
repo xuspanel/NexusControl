@@ -24,8 +24,10 @@ import {
   Terminal,
   Sparkles,
   Zap,
+  FileCode2,
   X
 } from 'lucide-react';
+import VHostConfigModal from '../vhost/VHostConfigModal';
 
 export default function SslView({ token, onShowToast }) {
   const [loading, setLoading] = useState(true);
@@ -56,6 +58,7 @@ export default function SslView({ token, onShowToast }) {
 
   const [forceRenewModalOpen, setForceRenewModalOpen] = useState(false);
   const [forceRenewTargetDomain, setForceRenewTargetDomain] = useState('');
+  const [configModalDomain, setConfigModalDomain] = useState(null);
 
   const [isRenewingAll, setIsRenewingAll] = useState(false);
   const [renewingDomain, setRenewingDomain] = useState(null);
@@ -953,6 +956,16 @@ export default function SslView({ token, onShowToast }) {
                       {/* Actions */}
                       <td className="py-3.5 px-4 text-right font-sans">
                         <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setConfigModalDomain(item.domain)}
+                            title="View & Edit Nginx Config"
+                            className="px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer"
+                          >
+                            <FileCode2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                            <span className="hidden lg:inline">Nginx</span>
+                          </button>
+
                           {!isSecured ? (
                             <button
                               onClick={() => handleOpenIssueModal(item.domain)}
@@ -1284,6 +1297,17 @@ export default function SslView({ token, onShowToast }) {
           </div>
         </div>
       )}
+
+      {/* 4. Shared Nginx Config Viewer & Editor Modal */}
+      <VHostConfigModal
+        isOpen={Boolean(configModalDomain)}
+        onClose={() => setConfigModalDomain(null)}
+        domain={configModalDomain}
+        token={token}
+        endpointMode="ssl"
+        onSaved={() => fetchData(true)}
+        onShowToast={onShowToast}
+      />
     </div>
   );
 }

@@ -11,14 +11,16 @@ import {
   CheckCircle2,
   AlertCircle
 } from 'lucide-react';
+import ConfirmModal from '../ConfirmModal';
 
-export default function PresetsDropdown({ isOpen, onClose, onExecutePreset, token }) {
+export default function PresetsDropdown({ isOpen, onClose, onExecutePreset, token, onShowToast }) {
   const [presets, setPresets] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [showAddModal, setShowAddModal] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null); // { id, title }
 
   // New preset form state
   const [newTitle, setNewTitle] = useState('');
@@ -87,16 +89,19 @@ export default function PresetsDropdown({ isOpen, onClose, onExecutePreset, toke
       setNewCategory('CUSTOM');
       setNewDescription('');
       setShowAddModal(false);
+      onShowToast?.('Command preset saved', 'success');
       await fetchPresets();
     } catch (err) {
-      alert(err.message);
+      onShowToast?.(err.message || 'Failed to save preset', 'error');
     } finally {
       setFormSubmitting(false);
     }
   };
 
-  const handleDeletePreset = async (id, title) => {
-    if (!confirm(`Delete preset "${title}"?`)) return;
+  const handleConfirmDeletePreset = async () => {
+    if (!deleteTarget) return;
+    const { id, title } = deleteTarget;
+    setDeleteTarget(null);
 
     try {
       const res = await fetch(`/api/terminal/presets/${id}`, {
@@ -105,10 +110,18 @@ export default function PresetsDropdown({ isOpen, onClose, onExecutePreset, toke
           Authorization: `Bearer ${token}`
         }
       });
-      if (!res.ok) throw new Error('Failed to delete preset');
+      if (!res.ok) {
+        let errMsg = 'Failed to delete preset';
+        try {
+          const data = await res.json();
+          if (data?.error) errMsg = data.error;
+        } catch {}
+        throw new Error(errMsg);
+      }
+      onShowToast?.(`Deleted preset "${title}"`, 'info');
       await fetchPresets();
     } catch (err) {
-      alert(err.message);
+      onShowToast?.(err.message || 'Failed to delete preset', 'error');
     }
   };
 
@@ -205,7 +218,9 @@ export default function PresetsDropdown({ isOpen, onClose, onExecutePreset, toke
               No presets found matching your filter.
             </div>
           ) : (
-            filteredPresets.map((preset) => (
+            filteredPresets.map((preset) => {
+              const isBuiltIn = Boolean(preset.is_default || preset.is_builtin);
+              return (
               <div
                 key={preset.id}
                 className="group p-3 bg-zinc-50/70 hover:bg-zinc-100/80 dark:bg-zinc-900/40 dark:hover:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800/80 hover:border-zinc-300 dark:hover:border-zinc-700/80 rounded-lg transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -216,9 +231,11 @@ export default function PresetsDropdown({ isOpen, onClose, onExecutePreset, toke
                     <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-700/60">
                       {preset.category}
                     </span>
-                    {preset.is_builtin ? (
-                      <span className="text-[9px] font-mono text-zinc-400 dark:text-zinc-500">system</span>
-                    ) : null}
+                    {isBuiltIn && (
+                      <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                        built-in
+                      </span>
+                    )}
                   </div>
                   <div className="font-mono text-xs text-emerald-700 dark:text-emerald-400 bg-zinc-100 dark:bg-zinc-950/80 px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800/80 overflow-x-auto no-scrollbar">
                     <code>{preset.command}</code>
@@ -252,9 +269,9 @@ export default function PresetsDropdown({ isOpen, onClose, onExecutePreset, toke
                     <span>Run</span>
                   </button>
 
-                  {!preset.is_builtin && (
+                  {!isBuiltIn && (
                     <button
-                      onClick={() => handleDeletePreset(preset.id, preset.title)}
+                      onClick={() => setDeleteTarget({ id: preset.id, title: preset.title })}
                       title="Delete custom preset"
                       className="p-1.5 rounded text-zinc-400 hover:text-rose-600 dark:text-zinc-500 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors ml-1"
                     >
@@ -263,7 +280,8 @@ export default function PresetsDropdown({ isOpen, onClose, onExecutePreset, toke
                   )}
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
 
@@ -367,6 +385,17 @@ export default function PresetsDropdown({ isOpen, onClose, onExecutePreset, toke
             </form>
           </div>
         )}
+
+        {/* Delete Custom Preset Confirmation Modal */}
+        <ConfirmModal
+          isOpen={Boolean(deleteTarget)}
+          title="Delete Custom Preset"
+          message={`Are you sure you want to delete preset "${deleteTarget?.title || ''}"? This cannot be undone.`}
+          confirmText="Delete Preset"
+          danger={true}
+          onConfirm={handleConfirmDeletePreset}
+          onCancel={() => setDeleteTarget(null)}
+        />
       </div>
     </div>
   );

@@ -469,4 +469,161 @@ describe('Enterprise Nginx vHost & Domain Manager Integration', () => {
       }
     });
   });
+
+  describe('Nginx Config Viewer & Editor API (Managed + Brownfield + Auto-Rollback)', () => {
+    let tmpBase;
+    let tmpConfDir;
+    let tmpSitesEnabled;
+    let origConfDir;
+    let origSitesEnabled;
+
+    beforeEach(() => {
+      origConfDir = process.env.NGINX_CONF_DIR;
+      origSitesEnabled = process.env.NGINX_SITES_ENABLED_DIR;
+
+      tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-nginx-edit-'));
+      tmpConfDir = path.join(tmpBase, 'conf.d');
+      tmpSitesEnabled = path.join(tmpBase, 'sites-enabled');
+      fs.mkdirSync(tmpConfDir, { recursive: true });
+      fs.mkdirSync(tmpSitesEnabled, { recursive: true });
+
+      process.env.NGINX_CONF_DIR = tmpConfDir;
+      process.env.NGINX_SITES_ENABLED_DIR = tmpSitesEnabled;
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+      if (origConfDir === undefined) delete process.env.NGINX_CONF_DIR;
+      else process.env.NGINX_CONF_DIR = origConfDir;
+
+      if (origSitesEnabled === undefined) delete process.env.NGINX_SITES_ENABLED_DIR;
+      else process.env.NGINX_SITES_ENABLED_DIR = origSitesEnabled;
+
+      try {
+        if (tmpBase && fs.existsSync(tmpBase)) {
+          fs.rmSync(tmpBase, { recursive: true, force: true });
+        }
+      } catch (_) {}
+    });
+
+    test('Resolves both NexusControl-managed and brownfield .conf files (conf.d & sites-enabled) by domain', async () => {
+      const managedDomain = 'managed.example.com';
+      const managedPath = path.join(tmpConfDir, `nexus_vhost_${managedDomain}.conf`);
+      const managedContent = `${vhostEngine.SIGNATURE_HEADER}\n# Domain: ${managedDomain}\nserver {\n    listen 80;\n    server_name ${managedDomain};\n}\n`;
+      fs.writeFileSync(managedPath, managedContent, 'utf8');
+
+      const brownfieldConfDomain = 'brownfield-confd.example.com';
+      const brownfieldConfPath = path.join(tmpConfDir, 'custom_legacy.conf');
+      const brownfieldConfContent = `server {\n    listen 443 ssl;\n    server_name www.${brownfieldConfDomain} ${brownfieldConfDomain};\n}\n`;
+      fs.writeFileSync(brownfieldConfPath, brownfieldConfContent, 'utf8');
+
+      const brownfieldSiteDomain = 'brownfield-site.example.com';
+      const brownfieldSitePath = path.join(tmpSitesEnabled, brownfieldSiteDomain);
+      const brownfieldSiteContent = `server {\n    listen 80;\n    server_name ${brownfieldSiteDomain};\n}\n`;
+      fs.writeFileSync(brownfieldSitePath, brownfieldSiteContent, 'utf8');
+
+      const resManaged = await request(app)
+        .get(`/api/ssl/nginx-config/${managedDomain}`)
+        .set(authHeader);
+      expect(resManaged.status).toBe(200);
+      expect(resManaged.body.domain).toBe(managedDomain);
+      expect(resManaged.body.filePath).toBe(managedPath);
+      expect(resManaged.body.managed).toBe(true);
+      expect(resManaged.body.content).toBe(managedContent);
+
+      const resConfd = await request(app)
+        .get(`/api/ssl/nginx-config/${brownfieldConfDomain}`)
+        .set(authHeader);
+      expect(resConfd.status).toBe(200);
+      expect(resConfd.body.filePath).toBe(brownfieldConfPath);
+      expect(resConfd.body.managed).toBe(false);
+      expect(resConfd.body.content).toBe(brownfieldConfContent);
+
+      const resSites = await request(app)
+        .get(`/api/vhosts/${brownfieldSiteDomain}/config`)
+        .set(authHeader);
+      expect(resSites.status).toBe(200);
+      expect(resSites.body.filePath).toBe(brownfieldSitePath);
+      expect(resSites.body.managed).toBe(false);
+      expect(resSites.body.content).toBe(brownfieldSiteContent);
+
+      const resMissing = await request(app)
+        .get('/api/ssl/nginx-config/no-vhost-exists.example.com')
+        .set(authHeader);
+      expect(resMissing.status).toBe(404);
+    });
+
+    test('Validates via nginx -t, reloads, and logs NGINX_CONFIG_EDIT on valid config save', async () => {
+      const domain = 'editable.example.com';
+      const confPath = path.join(tmpConfDir, `nexus_vhost_${domain}.conf`);
+      const initialContent = `${vhostEngine.SIGNATURE_HEADER}\n# Domain: ${domain}\nserver {\n    listen 80;\n    server_name ${domain};\n}\n`;
+      const updatedContent = `${vhostEngine.SIGNATURE_HEADER}\n# Domain: ${domain}\nserver {\n    listen 80;\n    server_name ${domain};\n    client_max_body_size 128M;\n}\n`;
+      fs.writeFileSync(confPath, initialContent, 'utf8');
+
+      const testSpy = jest.spyOn(vhostEngine, 'testNginxSyntax').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+      const reloadSpy = jest.spyOn(vhostEngine, 'reloadNginx').mockResolvedValue({ ok: true });
+      const auditSpy = jest.spyOn(auditLogger, 'logEvent');
+
+      const res = await request(app)
+        .put(`/api/ssl/nginx-config/${domain}`)
+        .set(authHeader)
+        .send({ content: updatedContent });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(fs.readFileSync(confPath, 'utf8')).toBe(updatedContent);
+      expect(testSpy).toHaveBeenCalledTimes(1);
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+      expect(auditSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'NGINX_CONFIG_EDIT',
+          targetResource: `nginx:${domain}`
+        })
+      );
+    });
+
+    test('Automatically rolls back to pre-change backup without reloading when nginx -t fails', async () => {
+      const domain = 'rollback.example.com';
+      const confPath = path.join(tmpConfDir, `${domain}.conf`);
+      const originalContent = `server {\n    listen 80;\n    server_name ${domain};\n}\n`;
+      const brokenContent = `server {\n    listen 80\n    invalid_directive_missing_semicolon\n}\n`;
+      fs.writeFileSync(confPath, originalContent, 'utf8');
+
+      jest.spyOn(vhostEngine, 'testNginxSyntax').mockResolvedValue({
+        ok: false,
+        stdout: '',
+        stderr: 'nginx: [emerg] unexpected "invalid_directive_missing_semicolon" in /etc/nginx/conf.d/rollback.example.com.conf:3'
+      });
+      const reloadSpy = jest.spyOn(vhostEngine, 'reloadNginx').mockResolvedValue({ ok: true });
+
+      const res = await request(app)
+        .put(`/api/ssl/nginx-config/${domain}`)
+        .set(authHeader)
+        .send({ content: brokenContent });
+
+      expect(res.status).toBe(400);
+      expect(res.body.rolledBack).toBe(true);
+      expect(res.body.nginxStderr).toContain('unexpected "invalid_directive_missing_semicolon"');
+      expect(reloadSpy).not.toHaveBeenCalled();
+      // Verify file was rolled back to exact original content
+      expect(fs.readFileSync(confPath, 'utf8')).toBe(originalContent);
+    });
+
+    test('Rejects path traversal in domain parameter and out-of-bounds file paths with HTTP 403', async () => {
+      const resGetTrav = await request(app)
+        .get(`/api/ssl/nginx-config/${encodeURIComponent('../../etc/passwd')}`)
+        .set(authHeader);
+      expect(resGetTrav.status).toBe(403);
+      expect(resGetTrav.body.error).toContain('Path traversal');
+
+      const resPutTrav = await request(app)
+        .put(`/api/vhosts/${encodeURIComponent('../nginx.conf')}/config`)
+        .set(authHeader)
+        .send({ content: 'server {}' });
+      expect(resPutTrav.status).toBe(403);
+      expect(resPutTrav.body.error).toContain('Path traversal');
+
+      expect(() => vhostEngine.assertSafeNginxConfigPath('/etc/shadow')).toThrow(/outside allowed directories/i);
+    });
+  });
 });

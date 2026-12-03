@@ -70,10 +70,53 @@ router.get('/next-port', async (req, res) => {
 router.get('/:domain', (req, res) => {
   try {
     const { domain } = req.params;
-    const vhost = vhostEngine.getVHostConfig(domain);
+    const vhost = vhostEngine.readNginxConfigForDomain(domain);
     res.json(vhost);
   } catch (err) {
-    res.status(404).json({ error: err.message });
+    res.status(err.status || 404).json({ error: err.message });
+  }
+});
+
+// 5b. Read Raw Nginx Config File for a Domain (Managed or Brownfield)
+router.get('/:domain/config', (req, res) => {
+  try {
+    const { domain } = req.params;
+    const data = vhostEngine.readNginxConfigForDomain(domain);
+    res.json(data);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+// 5c. Validate & Save Raw Nginx Config File with Pre-Change Backup + Auto-Rollback
+router.put('/:domain/config', async (req, res) => {
+  try {
+    const { domain } = req.params;
+    const { content } = req.body || {};
+    const result = await vhostEngine.saveNginxConfigForDomain(domain, content);
+
+    auditLogger.logEvent({
+      action: 'NGINX_CONFIG_EDIT',
+      user: req.user?.username || 'root',
+      ip: req.clientIp || req.ip || '127.0.0.1',
+      userAgent: req.headers['user-agent'] || 'NexusControl-Client',
+      targetResource: `nginx:${result.domain}`,
+      payload: {
+        domain: result.domain,
+        filePath: result.filePath,
+        managed: result.managed,
+        success: true
+      }
+    });
+
+    res.json(result);
+  } catch (err) {
+    const status = err.status || (err.nginxStderr ? 400 : 500);
+    res.status(status).json({
+      error: err.message,
+      nginxStderr: err.nginxStderr || null,
+      rolledBack: Boolean(err.rolledBack)
+    });
   }
 });
 

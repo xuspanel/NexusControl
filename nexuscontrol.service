@@ -1,15 +1,17 @@
 [Unit]
-Description=NexusControl VPS Monitoring & Operations Dashboard
-After=network.target
+Description=NexusControl Enterprise Daemon
+After=network.target docker.service
 
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/opt/NexusControl
-ExecStart=/usr/bin/node /opt/NexusControl/backend/server.js
+WorkingDirectory=/opt/NexusControl/backend
+ExecStart=/usr/bin/node server.js
 Restart=always
 RestartSec=5
-EnvironmentFile=/opt/NexusControl/.env
+Environment=NODE_ENV=production
+EnvironmentFile=-/opt/NexusControl/backend/.env
+EnvironmentFile=-/opt/NexusControl/.env
 LimitNOFILE=65536
 StandardOutput=journal
 StandardError=journal

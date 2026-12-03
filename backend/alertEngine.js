@@ -297,7 +297,7 @@ async function dispatchEmail(smtpConfig, { title, message, level = 'info' }) {
 
   const subject = `[NexusControl] ${title || 'System Alert'}`;
   const headerColor = getSeverityColorHex(level);
-  const cleanFrom = from?.trim() || (user ? `NexusControl <${user.trim()}>` : 'NexusControl <noreply@xus.me>');
+  const cleanFrom = from?.trim() || (user ? `NexusControl <${user.trim()}>` : 'NexusControl <noreply@localhost>');
 
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e4e4e7; border-radius: 12px; overflow: hidden; background: #ffffff;">

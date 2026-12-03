@@ -35,7 +35,7 @@ if (existingSecretMatch && !forceNew) {
 
 // Get admin email from .env or fallback
 const emailMatch = envContent.match(/ADMIN_EMAIL=([^\s]+)/);
-const adminEmail = emailMatch ? emailMatch[1] : 'admin@xus.me';
+const adminEmail = emailMatch ? emailMatch[1] : 'admin@localhost';
 
 const otpUri = generateURI({
   secret,

@@ -341,7 +341,7 @@ export default function VHostCreateModal({ isOpen, onClose, token, onCreated, on
                     type="text"
                     value={domain}
                     onChange={(e) => setDomain(e.target.value.toLowerCase())}
-                    placeholder="app.example.com or demo.xus.me"
+                    placeholder="app.example.com"
                     className="w-full px-3.5 py-2.5 rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-sm font-mono text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
                   />
                 </div>

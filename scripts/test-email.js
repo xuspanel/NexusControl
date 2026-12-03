@@ -22,7 +22,7 @@ const host = process.env.SMTP_HOST || 'localhost';
 const port = parseInt(process.env.SMTP_PORT, 10) || 587;
 const user = process.env.SMTP_USER || '';
 const pass = process.env.SMTP_PASS || '';
-const toEmail = process.env.ADMIN_EMAIL || 'admin@xus.me';
+const toEmail = process.env.ADMIN_EMAIL || 'admin@localhost';
 
 console.log('================================================================');
 console.log('           NexusControl SMTP & Email Diagnostic Tool           ');
@@ -65,7 +65,7 @@ async function runDiagnostic() {
     if (verifyErr.code === 'ECONNREFUSED') {
       console.error('\n[!] DIAGNOSTIC HINT: Connection refused at ' + host + ':' + port + '.');
       console.error('    No SMTP service is listening on this address/port.');
-      console.error('    If your mail server is external (e.g., mail.xus.me), update SMTP_HOST in .env.');
+      console.error('    If your mail server is external (e.g., mail.example.com), update SMTP_HOST in .env.');
     } else if (verifyErr.code === 'ETIMEDOUT') {
       console.error('\n[!] DIAGNOSTIC HINT: Connection timed out. Port ' + port + ' may be blocked by firewall or ISP.');
     } else if (verifyErr.responseCode === 535 || verifyErr.code === 'EAUTH') {
@@ -80,7 +80,7 @@ async function runDiagnostic() {
   console.log('\n[*] Attempting to dispatch diagnostic email to ' + toEmail + '...');
   try {
     const info = await transporter.sendMail({
-      from: `"NexusControl Diagnostic" <${user || 'noreply@xus.me'}>`,
+      from: `"NexusControl Diagnostic" <${user || 'noreply@localhost'}>`,
       to: toEmail,
       subject: `[NexusControl] SMTP Diagnostic Test — ${new Date().toISOString()}`,
       text: `This is an automated diagnostic test from NexusControl on host ${require('os').hostname()}.\n\nSMTP configuration is operating successfully.`,

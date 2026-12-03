@@ -5,6 +5,14 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.16.1] - 2026-12-03
+
+### Commercial Installer, Lifecycle Scripts & Packaging Hardening
+- **Hardened Installer (`install.sh`):** Moved root privilege check before redirects, added `/var/log/nexuscontrol-install.log` logging with an `ERR` trap, pre-flight systemd/disk/RAM checks (with interactive 2 GB swapfile creation on `< 1.5 GB` RAM hosts), full non-interactive CLI flags (`--domain`, `--email`, `--password`, `--port`, `--allow-all`, `--no-ssl`, `--no-docker`, `--license-key`, `--non-interactive`), and IP-only installation support (`HOST=0.0.0.0`).
+- **OS, DNF5, Firewall, SELinux & Nginx Fixes (`install.sh`):** Fixed Docker CE repository installation on AlmaLinux 10 / DNF5 (`dnf config-manager addrepo --from-repofile=...`), auto-opened required ports (`80/tcp`, `443/tcp`, `51820/udp`, or custom `--port`) on active `ufw`/`firewalld`, enabled SELinux `httpd_can_network_connect` on Enforcing RHEL/AlmaLinux/Rocky hosts, added SSE/WebSocket Nginx proxy directives (`proxy_buffering off`, `86400s` timeouts, `X-Forwarded-Proto`), validated with `nginx -t` without clobbering brownfield default sites, supported `--register-unsafely-without-email` Certbot fallback, safely quoted `.env` values (`PUBLIC_IP`, `SERVER_PUBLIC_IP`, optional `LICENSE_KEY`), preserved existing `.env`/`metrics.db` on reinstall, corrected post-install banner to print `Username: admin`, and added an off-server `BACKUP_ENCRYPTION_KEY` reminder.
+- **Hardened Lifecycle Scripts (`update.sh`, `uninstall.sh`, `health.sh`):** Added `set -euo pipefail`, root checks, `*/node_modules` pre-update tar exclusions, and post-update `health.sh` verification with rollback guidance in `update.sh`; dynamic Nginx vHost detection/removal, `nginx -t` safe reload, and sysctl cleanup in `uninstall.sh`; dynamic `PORT` parsing and optional Nginx check in `health.sh`.
+- **Packaging Hygiene & Developer Scrub:** Added `.env.example`, synced static `nexuscontrol.service` with the production installer unit, replaced hardcoded developer emails/domains (`xus.me`) across `backend/auth.js`, `backend/alertEngine.js`, `scripts/setup-2fa.js`, `scripts/test-email.js`, and `VHostCreateModal.jsx`, and removed legacy root developer files (`nxpanel.xus.me.conf`, `test_*.sh`, `test_audit_chain.js`).
+
 ## [1.16.0] - 2026-12-03
 
 ### Backup Engine Security & Concurrency Hardening

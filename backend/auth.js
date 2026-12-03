@@ -215,7 +215,7 @@ async function handleStep2Totp(tempToken, totpCode, clientIp) {
     return { success: false, error: 'Invalid 2FA authentication code.' };
   }
 
-  const adminEmail = process.env.ADMIN_EMAIL || 'admin@xus.me';
+  const adminEmail = process.env.ADMIN_EMAIL || 'admin@localhost';
 
   // Check if IP has completed email verification, or if email OTP is not enforced
   const emailEnforced = process.env.EMAIL_OTP_ENFORCED !== 'false';

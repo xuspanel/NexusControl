@@ -1,12 +1,12 @@
 # NexusControl — Enterprise VPS Control Plane & Operations Engine
 
-[![Version](https://img.shields.io/badge/Version-v1.15.6-0ea5e9?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v1.16.0-0ea5e9?style=flat-square)](CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/Node.js-v22%20LTS-68a063?style=flat-square&logo=node.js)](https://nodejs.org)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 [![Architecture](https://img.shields.io/badge/Arch-x86__64%20%7C%20aarch64-8957e5?style=flat-square)](https://github.com/xuspanel/NexusControl)
 [![Memory Footprint](https://img.shields.io/badge/Memory%20Footprint-~35MB%20RAM-emerald?style=flat-square)](https://github.com/xuspanel/NexusControl)
 [![WireGuard](https://img.shields.io/badge/VPN-Zero%20Trust%20WireGuard-88171a?style=flat-square&logo=wireguard)](https://www.wireguard.com/)
-[![Tests](https://img.shields.io/badge/Test%20Suites-20%20Passed%20%7C%20282%20Tests-success?style=flat-square)](https://github.com/xuspanel/NexusControl)
+[![Tests](https://img.shields.io/badge/Test%20Suites-20%20Passed%20%7C%20289%20Tests-success?style=flat-square)](https://github.com/xuspanel/NexusControl)
 
 **NexusControl** is an ultra-lightweight, zero-bloat, enterprise-grade Linux VPS control plane, monitoring platform, and operations engine. Built directly on native Linux kernel primitives and modern Node.js v22 APIs, NexusControl delivers real-time host telemetry, zero-trust WireGuard mesh VPN management, fine-grained access control (FGAC), Docker socket orchestration, atomic Nginx virtual host management, cryptographic audit logging, streaming disaster recovery, and in-browser root terminals with tmux-style session persistence.
 
@@ -140,12 +140,11 @@ NexusControl provides a complete, desktop-grade web file manager engineered for 
 - **Live Top-Bar CPU & RAM Gauges:** Real-time SSE-driven `CPU%` and `RAM%` telemetry pills across desktop and mobile navigation bars.
 - **Matched Live Process Manager & Service Supervisor:** Symmetrical, fixed-height (`max-h-[420px]`) scrollable Overview cards with sticky table headers, live active count badges, instant search filters, and CPU%/RAM% sorting.
 
-### 💾 Disaster Recovery Engine
-- **Streaming Zstandard (`zstd`) Compression:** High-speed, high-ratio compression of application configurations, databases, and system paths.
-- **AES-256-GCM Streaming Encryption:** Encrypts backups on the fly without intermediate plaintext disk exposure.
-- **Zero-SDK Cloud Replication:**
-  - **Amazon S3 & S3-Compatible (MinIO, Wasabi, Cloudflare R2):** Implements AWS Signature Version 4 signing using native Node crypto streams.
-  - **Google Drive:** Resumable chunked upload protocol using native OAuth2 token refresh flows.
+### 💾 Backup & Disaster Recovery Engine (v1.16.0)
+- **Streaming Zstandard (`zstd`) & AES-256-GCM Encryption:** Encrypts server paths (with quick presets including `/var/www`, `/etc/nginx`, `/etc/letsencrypt`, `/etc/systemd/system`) and hot-dumped **MySQL/MariaDB** & **PostgreSQL** databases on the fly without intermediate plaintext disk exposure.
+- **Hardened Engine & Encrypted Cloud Secrets:** Cloud credentials (`s3_configs.secret_key`, `gdrive_configs.client_secret` & `refresh_token`) are encrypted at rest with `AES-256-GCM` (`enc:v1:...`), DB dumps run shell-free in isolated `0700` per-run directories, overlapping backups are guarded by an in-flight lock (`409 Conflict`), and `validateSafePath()` blocks traversal and protected kernel/auth paths.
+- **Zero-SDK Native SigV4 S3 Two-Way Sync:** Pure Node.js 22 AWS Signature Version 4 engine (zero AWS SDK dependencies) supporting **Cloudflare R2**, **Contabo Object Storage**, **AWS S3**, **MinIO**, and **Backblaze B2** with configurable **Key Prefix**, **Force Path Style**, per-archive `s3_status` pills (`Synced`, `Uploading`, `Failed`, `Local`), on-demand **Upload / Retry S3**, coordinated remote retention pruning, and a **Remote S3** sub-tab (**Pull to Local** & **Delete Remote**).
+- **Google Drive OAuth2 & Interactive Setup Guide:** Native resumable chunked uploads to Google Drive paired with an in-app 4-tab **Backup & Cloud Setup Guide** covering schedules, `BACKUP_ENCRYPTION_KEY` recovery, provider-specific S3 setup, Google Drive OAuth2 Playground steps, and 3-2-1 disaster recovery.
 
 ### 🔔 Webhook & SMTP Alerting Worker
 - **Multi-Channel Interceptor:** Dispatches formatted incident cards and threshold alerts to Discord, Telegram, and Email (SMTP via `nodemailer`).

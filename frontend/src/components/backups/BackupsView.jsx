@@ -23,10 +23,15 @@ import {
   Info,
   X,
   Cloud,
+  UploadCloud,
+  DownloadCloud,
+  BookOpen,
   Lock,
   Database,
   ShieldCheck
 } from 'lucide-react';
+import ConfirmModal from '../ConfirmModal';
+import BackupSetupGuideModal from './BackupSetupGuideModal';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes === 0) return '0 Bytes';
@@ -53,6 +58,8 @@ function formatDate(timestamp) {
 const PRESET_PATHS = [
   { label: 'Web Roots (/var/www)', path: '/var/www' },
   { label: 'Nginx Config (/etc/nginx)', path: '/etc/nginx' },
+  { label: 'SSL Certs (/etc/letsencrypt)', path: '/etc/letsencrypt' },
+  { label: 'Systemd Units (/etc/systemd/system)', path: '/etc/systemd/system' },
   { label: 'Docker Demo Data (/opt/nexus-demo-data)', path: '/opt/nexus-demo-data' },
   { label: 'NexusControl (/opt/NexusControl)', path: '/opt/NexusControl' }
 ];
@@ -66,7 +73,7 @@ const CRON_PRESETS = [
 ];
 
 export default function BackupsView({ token, onShowToast }) {
-  const [activeSubTab, setActiveSubTab] = useState('archives'); // 'archives' | 'jobs'
+  const [activeSubTab, setActiveSubTab] = useState('archives'); // 'archives' | 'jobs' | 'remote_s3'
   const [backups, setBackups] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [stats, setStats] = useState(null);
@@ -76,12 +83,35 @@ export default function BackupsView({ token, onShowToast }) {
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
+  // Remote S3 state
+  const [remoteS3Objects, setRemoteS3Objects] = useState([]);
+  const [loadingRemoteS3, setLoadingRemoteS3] = useState(false);
+  const [remoteS3Error, setRemoteS3Error] = useState(null);
+  const [syncingFilename, setSyncingFilename] = useState(null);
+  const [pullingS3Key, setPullingS3Key] = useState(null);
+  const [deleteS3Confirm, setDeleteS3Confirm] = useState(null);
+
   // Modals state
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isJobModalOpen, setIsJobModalOpen] = useState(false);
   const [isS3ModalOpen, setIsS3ModalOpen] = useState(false);
+  const [isGuideOpen, setIsGuideOpen] = useState(false);
+  const [guideInitialTab, setGuideInitialTab] = useState('quickstart');
   const [restoreModalData, setRestoreModalData] = useState(null);
   const [deleteConfirmData, setDeleteConfirmData] = useState(null);
+  const [deleteJobConfirm, setDeleteJobConfirm] = useState(null);
+
+  const openSetupGuide = (tab = 'quickstart') => {
+    setGuideInitialTab(tab);
+    setIsS3ModalOpen(false);
+    setIsGuideOpen(true);
+  };
+
+  const handleOpenCloudConfigFromGuide = (providerTab) => {
+    setIsGuideOpen(false);
+    setCloudTab(providerTab === 'gdrive' ? 'gdrive' : 's3');
+    setIsS3ModalOpen(true);
+  };
 
   // Manual snapshot form
   const [snapName, setSnapName] = useState('');
@@ -107,6 +137,8 @@ export default function BackupsView({ token, onShowToast }) {
     bucket: '',
     accessKey: '',
     secretKey: '',
+    prefix: '',
+    forcePathStyle: false,
     active: false
   });
   const [testingS3, setTestingS3] = useState(false);
@@ -173,6 +205,8 @@ export default function BackupsView({ token, onShowToast }) {
             bucket: data.config.bucket || '',
             accessKey: data.config.accessKey || '',
             secretKey: data.config.secretKey || '',
+            prefix: data.config.prefix || '',
+            forcePathStyle: Boolean(data.config.forcePathStyle),
             active: Boolean(data.config.active)
           });
         }
@@ -527,9 +561,100 @@ export default function BackupsView({ token, onShowToast }) {
     }
   };
 
-  // Delete Job
+  // Fetch Remote S3 Objects
+  const fetchRemoteS3Objects = useCallback(async () => {
+    if (!s3Config?.configured) return;
+    setLoadingRemoteS3(true);
+    setRemoteS3Error(null);
+    try {
+      const res = await fetch('/api/backups/s3/objects', {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to list remote S3 objects');
+      setRemoteS3Objects(data.objects || []);
+    } catch (err) {
+      setRemoteS3Error(err.message);
+      onShowToast?.('Remote S3 error: ' + err.message, 'error');
+    } finally {
+      setLoadingRemoteS3(false);
+    }
+  }, [s3Config?.configured, token, onShowToast]);
+
+  useEffect(() => {
+    if (activeSubTab === 'remote_s3' && s3Config?.configured) {
+      fetchRemoteS3Objects();
+    }
+  }, [activeSubTab, s3Config?.configured, fetchRemoteS3Objects]);
+
+  // Manual Upload / Retry S3 Sync for a local archive
+  const handleSyncBackupToS3 = async (filename) => {
+    setSyncingFilename(filename);
+    try {
+      const res = await fetch(`/api/backups/${encodeURIComponent(filename)}/sync-s3`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to upload archive to S3');
+      onShowToast?.(`Synced '${filename}' to S3 (${data.s3Key}).`, 'success');
+      fetchData(false);
+    } catch (err) {
+      onShowToast?.(`S3 sync failed: ${err.message}`, 'error');
+      fetchData(false);
+    } finally {
+      setSyncingFilename(null);
+    }
+  };
+
+  // Pull Remote S3 Object to Local Repository
+  const handlePullFromS3 = async (key) => {
+    setPullingS3Key(key);
+    try {
+      const res = await fetch('/api/backups/s3/pull', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ key })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to pull archive from S3');
+      onShowToast?.(`Pulled '${data.backup?.filename}' into local vault!`, 'success');
+      fetchData(false);
+    } catch (err) {
+      onShowToast?.(`Pull failed: ${err.message}`, 'error');
+    } finally {
+      setPullingS3Key(null);
+    }
+  };
+
+  // Delete Remote S3 Object
+  const handleDeleteRemoteS3Object = async (obj) => {
+    if (!obj) return;
+    try {
+      const res = await fetch('/api/backups/s3/objects', {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ key: obj.key })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to delete remote S3 object');
+      onShowToast?.(`Deleted remote object '${obj.filename || obj.key}' from S3.`, 'success');
+      setDeleteS3Confirm(null);
+      fetchRemoteS3Objects();
+      fetchData(false);
+    } catch (err) {
+      onShowToast?.(`Remote delete failed: ${err.message}`, 'error');
+    }
+  };
+
+  // Delete Job (confirmed via ConfirmModal)
   const handleDeleteJob = async (jobId, jobTitle) => {
-    if (!confirm(`Are you sure you want to delete scheduled job '${jobTitle}'?`)) return;
     try {
       const res = await fetch(`/api/backups/jobs/${jobId}`, {
         method: 'DELETE',
@@ -538,6 +663,7 @@ export default function BackupsView({ token, onShowToast }) {
 
       if (!res.ok) throw new Error('Failed to delete job');
       onShowToast?.(`Scheduled job '${jobTitle}' deleted.`, 'success');
+      setDeleteJobConfirm(null);
       fetchData();
     } catch (err) {
       onShowToast?.(err.message, 'error');
@@ -584,7 +710,17 @@ export default function BackupsView({ token, onShowToast }) {
         </div>
 
         {/* Action Controls */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {/* Setup Guide Button */}
+          <button
+            onClick={() => openSetupGuide('quickstart')}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+            title="Open Backup & Cloud Setup Guide"
+          >
+            <BookOpen className="w-4 h-4 text-emerald-500" />
+            <span>Setup Guide</span>
+          </button>
+
           {/* Cloud Storage Button */}
           <button
             onClick={() => setIsS3ModalOpen(true)}
@@ -700,6 +836,31 @@ export default function BackupsView({ token, onShowToast }) {
               {jobs.length}
             </span>
           </button>
+
+          <button
+            onClick={() => s3Config?.configured && setActiveSubTab('remote_s3')}
+            disabled={!s3Config?.configured}
+            title={
+              s3Config?.configured
+                ? `Browse objects in S3 bucket '${s3Config.bucket}'`
+                : 'Configure S3 credentials in Cloud Sync to enable Remote S3 browser'
+            }
+            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+              activeSubTab === 'remote_s3'
+                ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                : s3Config?.configured
+                  ? 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/60'
+                  : 'text-zinc-400 dark:text-zinc-600 opacity-50 cursor-not-allowed'
+            }`}
+          >
+            <Cloud className="w-3.5 h-3.5" />
+            <span>Remote S3</span>
+            {s3Config?.configured && remoteS3Objects.length > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
+                {remoteS3Objects.length}
+              </span>
+            )}
+          </button>
         </div>
 
         {activeSubTab === 'jobs' && (
@@ -709,6 +870,17 @@ export default function BackupsView({ token, onShowToast }) {
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Backup Job</span>
+          </button>
+        )}
+
+        {activeSubTab === 'remote_s3' && s3Config?.configured && (
+          <button
+            onClick={fetchRemoteS3Objects}
+            disabled={loadingRemoteS3}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-medium transition-colors disabled:opacity-50"
+          >
+            <RotateCw className={`w-3.5 h-3.5 ${loadingRemoteS3 ? 'animate-spin text-blue-500' : ''}`} />
+            <span>Refresh Bucket</span>
           </button>
         )}
       </div>
@@ -796,28 +968,46 @@ export default function BackupsView({ token, onShowToast }) {
                           </div>
                         </td>
                         <td className="py-3 px-4">
-                          <div className="flex items-center gap-1.5">
-                            {s3Config?.active && (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {b.s3Status === 'synced' && (
                               <span
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20"
-                                title={`Replicated to S3 (${s3Config.provider?.toUpperCase() || 'S3'})`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"
+                                title={`Synced to S3: ${b.s3Key || b.filename}${b.s3SyncedAt ? ` (${formatDate(b.s3SyncedAt)})` : ''}`}
                               >
-                                <Cloud className="w-3 h-3" />
-                                S3/R2
+                                <CheckCircle2 className="w-3 h-3" />
+                                Synced
+                              </span>
+                            )}
+                            {b.s3Status === 'pending' && (
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 animate-pulse"
+                                title="Uploading archive to S3..."
+                              >
+                                <UploadCloud className="w-3 h-3" />
+                                Uploading
+                              </span>
+                            )}
+                            {b.s3Status === 'failed' && (
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20 cursor-help"
+                                title={b.s3Error || 'S3 upload failed'}
+                              >
+                                <AlertTriangle className="w-3 h-3" />
+                                Failed
+                              </span>
+                            )}
+                            {(!b.s3Status || b.s3Status === 'none') && (
+                              <span className="text-[10px] text-zinc-400 dark:text-zinc-500">
+                                Local
                               </span>
                             )}
                             {gdriveConfig?.active && (
                               <span
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20"
-                                title="Replicated to Google Drive"
+                                title="Google Drive replication active"
                               >
                                 <HardDrive className="w-3 h-3" />
                                 GDrive
-                              </span>
-                            )}
-                            {!s3Config?.active && !gdriveConfig?.active && (
-                              <span className="text-[10px] text-zinc-400 dark:text-zinc-500">
-                                Local Only
                               </span>
                             )}
                           </div>
@@ -840,6 +1030,22 @@ export default function BackupsView({ token, onShowToast }) {
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="flex items-center justify-end gap-1.5">
+                            {/* Upload / Retry S3 Sync Button */}
+                            {s3Config?.configured && b.s3Status !== 'synced' && (
+                              <button
+                                onClick={() => handleSyncBackupToS3(b.filename)}
+                                disabled={syncingFilename === b.filename || b.s3Status === 'pending'}
+                                className="p-1.5 rounded-lg border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 transition-colors disabled:opacity-50"
+                                title={b.s3Status === 'failed' ? 'Retry S3 Upload' : 'Upload to S3'}
+                              >
+                                {syncingFilename === b.filename ? (
+                                  <RotateCw className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <UploadCloud className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+
                             {/* Restore Button */}
                             <button
                               onClick={() => {
@@ -880,7 +1086,7 @@ export default function BackupsView({ token, onShowToast }) {
             )}
           </div>
         </div>
-      ) : (
+      ) : activeSubTab === 'jobs' ? (
         /* Scheduled Jobs Tab */
         <div className="space-y-4">
           <div className="bg-white dark:bg-[#121215] border border-zinc-200 dark:border-zinc-800/80 rounded-2xl overflow-hidden shadow-xs">
@@ -969,7 +1175,7 @@ export default function BackupsView({ token, onShowToast }) {
                             </button>
 
                             <button
-                              onClick={() => handleDeleteJob(job.id, job.name)}
+                              onClick={() => setDeleteJobConfirm(job)}
                               className="p-1.5 rounded-lg border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10 transition-colors"
                               title="Delete Job"
                             >
@@ -979,6 +1185,142 @@ export default function BackupsView({ token, onShowToast }) {
                         </td>
                       </tr>
                     ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* Remote S3 Browser Tab */
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-2xl bg-white dark:bg-[#121215] border border-zinc-200 dark:border-zinc-800/80 text-xs">
+            <div className="flex items-center gap-2 font-mono text-zinc-600 dark:text-zinc-400">
+              <Cloud className="w-4 h-4 text-blue-500 shrink-0" />
+              <span>Bucket:</span>
+              <span className="font-semibold text-zinc-900 dark:text-zinc-100">{s3Config?.bucket}</span>
+              {s3Config?.prefix && (
+                <>
+                  <span className="text-zinc-400">•</span>
+                  <span>Prefix:</span>
+                  <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
+                    {s3Config.prefix}
+                  </span>
+                </>
+              )}
+              {s3Config?.forcePathStyle && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
+                  Path-Style
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              Pull remote archives into local vault to restore or inspect.
+            </span>
+          </div>
+
+          <div className="bg-white dark:bg-[#121215] border border-zinc-200 dark:border-zinc-800/80 rounded-2xl overflow-hidden shadow-xs">
+            {loadingRemoteS3 ? (
+              <div className="py-16 text-center text-xs font-mono text-zinc-500 flex flex-col items-center gap-2">
+                <div className="w-6 h-6 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
+                <span>Listing remote S3 objects...</span>
+              </div>
+            ) : remoteS3Error ? (
+              <div className="py-12 px-6 text-center space-y-3">
+                <AlertTriangle className="w-9 h-9 mx-auto text-rose-500" />
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Unable to list S3 bucket</h3>
+                <p className="text-xs font-mono text-rose-600 dark:text-rose-400 max-w-md mx-auto">
+                  {remoteS3Error}
+                </p>
+                <button
+                  onClick={fetchRemoteS3Objects}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-semibold transition-colors"
+                >
+                  <RotateCw className="w-3.5 h-3.5" />
+                  <span>Retry</span>
+                </button>
+              </div>
+            ) : remoteS3Objects.length === 0 ? (
+              <div className="py-16 text-center">
+                <Cloud className="w-10 h-10 mx-auto text-zinc-300 dark:text-zinc-700 mb-3" />
+                <h3 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">No remote objects found</h3>
+                <p className="text-xs text-zinc-500 mt-1 max-w-sm mx-auto">
+                  Upload local archives from the Available Archives tab or enable automatic S3 replication.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-zinc-50 dark:bg-zinc-900/50 border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 font-mono">
+                    <tr>
+                      <th className="py-3 px-4">Object Filename & Key</th>
+                      <th className="py-3 px-4">Size</th>
+                      <th className="py-3 px-4">Last Modified</th>
+                      <th className="py-3 px-4">Local Status</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800/60 font-mono">
+                    {remoteS3Objects.map((obj) => {
+                      const existsLocally = backups.some((b) => b.filename === obj.filename);
+                      const isPulling = pullingS3Key === obj.key;
+                      return (
+                        <tr key={obj.key} className="hover:bg-zinc-50/60 dark:hover:bg-zinc-800/20 transition-colors">
+                          <td className="py-3 px-4 font-sans">
+                            <div className="font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
+                              <FileArchive className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                              <span>{obj.filename}</span>
+                            </div>
+                            <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500 block truncate max-w-md" title={obj.key}>
+                              {obj.key}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 font-semibold text-zinc-700 dark:text-zinc-300">
+                            {formatBytes(obj.size)}
+                          </td>
+                          <td className="py-3 px-4 text-zinc-500 dark:text-zinc-400">
+                            {formatDate(obj.lastModified)}
+                          </td>
+                          <td className="py-3 px-4">
+                            {existsLocally ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                                <CheckCircle2 className="w-3 h-3" />
+                                In Local Vault
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-700">
+                                Remote Only
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                onClick={() => handlePullFromS3(obj.key)}
+                                disabled={isPulling}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-500/30 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 text-[11px] font-semibold transition-colors disabled:opacity-50"
+                                title="Download object into local backup vault"
+                              >
+                                {isPulling ? (
+                                  <RotateCw className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <DownloadCloud className="w-3.5 h-3.5" />
+                                )}
+                                <span>{isPulling ? 'Pulling...' : 'Pull to Local'}</span>
+                              </button>
+                              <button
+                                onClick={() => setDeleteS3Confirm(obj)}
+                                disabled={isPulling}
+                                className="p-1.5 rounded-lg border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10 transition-colors disabled:opacity-50"
+                                title="Delete Remote S3 Object"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1356,7 +1698,7 @@ export default function BackupsView({ token, onShowToast }) {
       {/* 6. MODAL: Cloud Storage & Replication Configuration */}
       {isS3ModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white dark:bg-[#18181b] border border-zinc-200 dark:border-zinc-800 w-full max-w-lg rounded-2xl shadow-xl overflow-hidden">
+          <div className="bg-white dark:bg-[#18181b] border border-zinc-200 dark:border-zinc-800 w-full max-w-lg max-h-[90vh] flex flex-col rounded-2xl shadow-xl overflow-hidden">
             {/* Modal Header */}
             <div className="px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -1410,7 +1752,20 @@ export default function BackupsView({ token, onShowToast }) {
 
             {/* TAB 1: S3 / R2 FORM */}
             {cloudTab === 's3' && (
-              <form onSubmit={handleSaveS3Config} className="p-6 space-y-4">
+              <form onSubmit={handleSaveS3Config} className="p-6 space-y-4 overflow-y-auto">
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-blue-500/5 border border-blue-500/20 text-[11px]">
+                  <span className="text-zinc-600 dark:text-zinc-400">
+                    Need help getting these credentials?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openSetupGuide('s3')}
+                    className="font-semibold text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+                  >
+                    Open Setup Guide →
+                  </button>
+                </div>
+
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                     Cloud Storage Provider
@@ -1421,16 +1776,21 @@ export default function BackupsView({ token, onShowToast }) {
                       const prov = e.target.value;
                       let endpoint = s3Form.endpoint;
                       let region = s3Form.region;
+                      let forcePathStyle = s3Form.forcePathStyle;
                       if (prov === 'r2') {
                         region = 'auto';
                       } else if (prov === 'aws') {
                         endpoint = '';
                         region = 'us-east-1';
+                        forcePathStyle = false;
                       } else if (prov === 'minio') {
-                        endpoint = 'http://127.0.0.1:9000';
+                        endpoint = endpoint || 'http://127.0.0.1:9000';
                         region = 'us-east-1';
+                        forcePathStyle = true;
+                      } else if (prov === 'custom') {
+                        forcePathStyle = true;
                       }
-                      setS3Form({ ...s3Form, provider: prov, endpoint, region });
+                      setS3Form({ ...s3Form, provider: prov, endpoint, region, forcePathStyle });
                     }}
                     className="w-full px-3 py-2 text-xs rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
                   >
@@ -1438,7 +1798,7 @@ export default function BackupsView({ token, onShowToast }) {
                     <option value="aws">Amazon Web Services (AWS S3)</option>
                     <option value="minio">MinIO (Self-Hosted Object Storage)</option>
                     <option value="do">DigitalOcean Spaces</option>
-                    <option value="custom">Custom S3-Compatible Endpoint</option>
+                    <option value="custom">Custom S3-Compatible Endpoint (Contabo, Ceph, etc.)</option>
                   </select>
                 </div>
 
@@ -1483,6 +1843,42 @@ export default function BackupsView({ token, onShowToast }) {
                     onChange={(e) => setS3Form({ ...s3Form, endpoint: e.target.value })}
                     className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
                   />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                    Key Prefix (Optional Folder Path)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. backups/almalinux-vps/"
+                    value={s3Form.prefix}
+                    onChange={(e) => setS3Form({ ...s3Form, prefix: e.target.value })}
+                    className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  />
+                </div>
+
+                {/* Force Path Style Toggle */}
+                <div className="flex items-center justify-between p-3 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
+                  <div className="pr-3">
+                    <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100 block">
+                      Force Path Style
+                    </span>
+                    <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Enable for Contabo Object Storage, MinIO, Ceph, or IP endpoints.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setS3Form({ ...s3Form, forcePathStyle: !s3Form.forcePathStyle })}
+                    className="text-2xl shrink-0"
+                  >
+                    {s3Form.forcePathStyle ? (
+                      <ToggleRight className="w-8 h-8 text-blue-500" />
+                    ) : (
+                      <ToggleLeft className="w-8 h-8 text-zinc-400" />
+                    )}
+                  </button>
                 </div>
 
                 <div className="space-y-1.5">
@@ -1585,12 +1981,19 @@ export default function BackupsView({ token, onShowToast }) {
 
             {/* TAB 2: GOOGLE DRIVE FORM */}
             {cloudTab === 'gdrive' && (
-              <form onSubmit={handleSaveGDriveConfig} className="p-6 space-y-4">
+              <form onSubmit={handleSaveGDriveConfig} className="p-6 space-y-4 overflow-y-auto">
                 <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-700 dark:text-amber-300 flex items-start gap-2">
                   <Info className="w-4 h-4 shrink-0 mt-0.5" />
-                  <div>
+                  <div className="space-y-1">
                     <span className="font-semibold block">Zero-Memory Resumable Upload</span>
                     <span>Directly streams multi-GB snapshots using native Node streams with no external dependencies.</span>
+                    <button
+                      type="button"
+                      onClick={() => openSetupGuide('gdrive')}
+                      className="block pt-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300 underline underline-offset-2 hover:opacity-80"
+                    >
+                      Need help getting these credentials? Open Setup Guide →
+                    </button>
                   </div>
                 </div>
 
@@ -1846,6 +2249,42 @@ export default function BackupsView({ token, onShowToast }) {
           </div>
         </div>
       )}
+      {/* 9. MODAL: Confirm Scheduled Job Deletion */}
+      <ConfirmModal
+        isOpen={Boolean(deleteJobConfirm)}
+        title="Delete Scheduled Job"
+        message={
+          deleteJobConfirm
+            ? `Are you sure you want to delete scheduled job '${deleteJobConfirm.name}'? Existing local archives will remain untouched.`
+            : ''
+        }
+        confirmText="Delete Job"
+        danger={true}
+        onConfirm={() => deleteJobConfirm && handleDeleteJob(deleteJobConfirm.id, deleteJobConfirm.name)}
+        onCancel={() => setDeleteJobConfirm(null)}
+      />
+
+      {/* 10. MODAL: Confirm Remote S3 Object Deletion */}
+      <ConfirmModal
+        isOpen={Boolean(deleteS3Confirm)}
+        title="Delete Remote S3 Object"
+        message={
+          deleteS3Confirm
+            ? `Permanently delete '${deleteS3Confirm.key}' from bucket '${s3Config?.bucket || ''}'? This cannot be undone.`
+            : ''
+        }
+        confirmText="Delete Remote"
+        danger={true}
+        onConfirm={() => handleDeleteRemoteS3Object(deleteS3Confirm)}
+        onCancel={() => setDeleteS3Confirm(null)}
+      />
+      {/* 11. MODAL: Interactive Backup & Cloud Setup Guide */}
+      <BackupSetupGuideModal
+        isOpen={isGuideOpen}
+        onClose={() => setIsGuideOpen(false)}
+        initialTab={guideInitialTab}
+        onOpenCloudConfig={handleOpenCloudConfigFromGuide}
+      />
     </div>
   );
 }

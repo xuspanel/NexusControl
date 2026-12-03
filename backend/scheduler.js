@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const cron = require('node-cron');
 const { DatabaseSync } = require('node:sqlite');
 const backupEngine = require('./backupEngine');
+const s3Replication = require('./s3Replication');
 const auditLogger = require('./auditLogger');
 const { randomUUID } = crypto;
 
@@ -11,6 +12,8 @@ let db = new DatabaseSync(dbPath);
 
 // In-memory registry of active cron tasks: Map<jobId, ScheduledTask>
 const scheduledTasks = new Map();
+// In-flight execution lock per jobId to prevent overlapping cron/manual triggers
+const runningJobs = new Set();
 
 let insertJobStmt;
 let selectAllJobsStmt;
@@ -90,8 +93,32 @@ async function enforceRetentionPolicy(jobId, retentionLimit) {
 
   for (const b of toPrune) {
     try {
-      backupEngine.deleteBackup(b.filename);
+      // Wait for any in-flight S3 upload of this archive to finish before deleting locally
+      await backupEngine.waitForPendingS3Upload(b.filename);
+
+      const deleted = backupEngine.deleteBackup(b.filename);
       pruned.push(b.filename);
+
+      // Prune remote S3 copy if the pruned archive was replicated to S3
+      const remoteKey = deleted.s3Key || b.s3_key;
+      if (remoteKey && s3Replication.isS3Active()) {
+        try {
+          await s3Replication.deleteFromS3(remoteKey);
+          auditLogger.logEvent({
+            action: 'BACKUP_S3_DELETE',
+            user: 'system_scheduler',
+            ip: '127.0.0.1',
+            targetResource: remoteKey,
+            payload: {
+              jobId,
+              filename: b.filename,
+              reason: 'retention_policy_prune'
+            }
+          });
+        } catch (s3Err) {
+          console.warn(`[Scheduler] Remote S3 retention prune failed for ${remoteKey}:`, s3Err.message);
+        }
+      }
 
       // Cryptographic Audit Ledger Hook
       auditLogger.logEvent({
@@ -114,13 +141,25 @@ async function enforceRetentionPolicy(jobId, retentionLimit) {
 }
 
 /**
- * Execute a scheduled backup job
+ * Execute a scheduled backup job with overlap guard & S3 coordination before retention pruning
  */
-async function executeJob(jobId) {
+async function executeJob(jobId, { fromCron = false } = {}) {
   const job = selectJobByIdStmt.get(jobId);
   if (!job) {
     console.warn(`[Scheduler] Job ${jobId} not found during scheduled trigger.`);
     return;
+  }
+
+  if (runningJobs.has(jobId)) {
+    const msg = `Scheduled backup job '${job.name}' is already running.`;
+    if (fromCron) {
+      console.warn(`[Scheduler] Skipping overlapping cron tick: ${msg}`);
+      return null;
+    }
+    const err = new Error(msg);
+    err.status = 409;
+    err.code = 'BACKUP_IN_PROGRESS';
+    throw err;
   }
 
   const targetPaths = (() => {
@@ -131,8 +170,11 @@ async function executeJob(jobId) {
     }
   })();
 
+  runningJobs.add(jobId);
+
   try {
-    const backup = await backupEngine.createBackup(job.name, targetPaths, 'auto', jobId);
+    // Coordinate S3 upload completion BEFORE enforcing retention policy so local archive isn't pruned mid-upload
+    const backup = await backupEngine.createBackup(job.name, targetPaths, 'auto', jobId, { awaitS3: true });
 
     updateJobLastRunStmt.run(Date.now(), jobId);
 
@@ -146,17 +188,20 @@ async function executeJob(jobId) {
         jobId,
         name: job.name,
         sizeBytes: backup.sizeBytes,
-        paths: targetPaths
+        paths: targetPaths,
+        s3Status: backup.s3Status
       }
     });
 
-    // Enforce retention policy after successful auto backup
+    // Enforce retention policy after successful auto backup & S3 sync
     await enforceRetentionPolicy(jobId, job.retention_limit);
 
     return backup;
   } catch (err) {
     console.error(`[Scheduler] Error running automated backup for job ${job.name} (${jobId}):`, err.message);
     throw err;
+  } finally {
+    runningJobs.delete(jobId);
   }
 }
 
@@ -183,7 +228,7 @@ function registerCronJob(job) {
 
   const task = cron.schedule(job.cron_schedule, async () => {
     try {
-      await executeJob(job.id);
+      await executeJob(job.id, { fromCron: true });
     } catch (err) {
       console.error(`[Scheduler] Cron execution failed for job ${job.id}:`, err);
     }
@@ -325,16 +370,17 @@ function createJob(name, cronSchedule, targetPaths, retentionLimit = 7) {
     throw new Error('At least one valid target path is required.');
   }
 
-  // Verify all target paths exist
+  // Verify all target paths are safe and exist
   const fs = require('node:fs');
+  const validatedPaths = [];
   for (const p of targetPaths) {
-    if (!p || typeof p !== 'string' || !path.isAbsolute(p)) {
-      throw new Error(`Target path '${p}' must be an absolute path.`);
+    const safePath = backupEngine.validateSafePath(p, 'Target path');
+    if (!fs.existsSync(safePath)) {
+      throw new Error(`Target path does not exist: ${safePath}`);
     }
-    if (!fs.existsSync(p)) {
-      throw new Error(`Target path does not exist: ${p}`);
-    }
+    validatedPaths.push(safePath);
   }
+  targetPaths = validatedPaths;
 
   const safeRetention = Math.max(1, Math.min(100, parseInt(retentionLimit, 10) || 7));
   const id = randomUUID();

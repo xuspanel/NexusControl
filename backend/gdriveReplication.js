@@ -4,6 +4,7 @@ const https = require('node:https');
 const { URL } = require('node:url');
 const { DatabaseSync } = require('node:sqlite');
 const auditLogger = require('./auditLogger');
+const backupCrypto = require('./backupCrypto');
 
 const dbPath = process.env.METRICS_DB_PATH || path.join(__dirname, 'metrics.db');
 let db = new DatabaseSync(dbPath);
@@ -65,7 +66,7 @@ initDb();
  * Get Google Drive configuration for UI display (secrets masked)
  */
 function getGDriveConfig() {
-  const row = selectConfigStmt.get();
+  const row = selectRawConfigStmt.get();
   if (!row) {
     return {
       configured: false,
@@ -81,22 +82,28 @@ function getGDriveConfig() {
     configured: true,
     id: row.id,
     clientId: row.client_id || '',
-    clientSecret: row.client_secret_masked || '',
-    refreshToken: row.refresh_token_masked || '',
+    clientSecret: backupCrypto.maskSecret(row.client_secret),
+    refreshToken: backupCrypto.maskSecret(row.refresh_token),
     folderId: row.folder_id || '',
     active: Boolean(row.active)
   };
 }
 
 /**
- * Get raw Google Drive configuration for operational use
+ * Get raw Google Drive configuration for operational use (transparently decrypts enc:v1: or legacy plaintext)
  */
 function getRawGDriveConfig() {
-  return selectRawConfigStmt.get() || null;
+  const row = selectRawConfigStmt.get();
+  if (!row) return null;
+  return {
+    ...row,
+    client_secret: backupCrypto.decryptSecret(row.client_secret),
+    refresh_token: backupCrypto.decryptSecret(row.refresh_token)
+  };
 }
 
 /**
- * Save / update Google Drive configuration
+ * Save / update Google Drive configuration (encrypts client_secret & refresh_token at rest)
  */
 function saveGDriveConfig({ clientId, clientSecret, refreshToken, folderId, active }) {
   if (!clientId || typeof clientId !== 'string') {
@@ -108,7 +115,7 @@ function saveGDriveConfig({ clientId, clientSecret, refreshToken, folderId, acti
   let finalClientSecret = clientSecret;
   if (!finalClientSecret || finalClientSecret.startsWith('••••')) {
     if (existing && existing.client_secret) {
-      finalClientSecret = existing.client_secret;
+      finalClientSecret = backupCrypto.decryptSecret(existing.client_secret);
     } else {
       throw new Error('Google OAuth2 Client Secret is required.');
     }
@@ -117,7 +124,7 @@ function saveGDriveConfig({ clientId, clientSecret, refreshToken, folderId, acti
   let finalRefreshToken = refreshToken;
   if (!finalRefreshToken || finalRefreshToken.startsWith('••••')) {
     if (existing && existing.refresh_token) {
-      finalRefreshToken = existing.refresh_token;
+      finalRefreshToken = backupCrypto.decryptSecret(existing.refresh_token);
     } else {
       throw new Error('Google OAuth2 Refresh Token is required.');
     }
@@ -129,8 +136,8 @@ function saveGDriveConfig({ clientId, clientSecret, refreshToken, folderId, acti
   upsertConfigStmt.run(
     id,
     clientId.trim(),
-    finalClientSecret.trim(),
-    finalRefreshToken.trim(),
+    backupCrypto.encryptSecret(finalClientSecret.trim()),
+    backupCrypto.encryptSecret(finalRefreshToken.trim()),
     folderId ? folderId.trim() : '',
     numericActive
   );

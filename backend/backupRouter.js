@@ -58,7 +58,27 @@ router.post('/manual', async (req, res) => {
 
     res.status(201).json({ success: true, backup });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+/**
+ * POST /api/backups/:filename/sync-s3
+ * Manually upload or retry S3 replication for an existing local archive
+ */
+router.post('/:filename/sync-s3', async (req, res) => {
+  const { filename } = req.params;
+
+  try {
+    const result = await backupEngine.syncBackupToS3(filename, {
+      force: true,
+      rethrow: true,
+      user: req.user?.username || 'root',
+      ip: req.clientIp || req.ip || '127.0.0.1'
+    });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message });
   }
 });
 
@@ -92,7 +112,7 @@ router.post('/:filename/restore', async (req, res) => {
 
     res.json({ success: true, result });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(err.status || 400).json({ error: err.message });
   }
 });
 
@@ -137,7 +157,7 @@ router.delete('/:filename', (req, res) => {
 
     res.json({ success: true, result });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(err.status || 400).json({ error: err.message });
   }
 });
 
@@ -236,7 +256,7 @@ router.post('/jobs/:id/run', async (req, res) => {
     const backup = await scheduler.executeJob(id);
     res.json({ success: true, backup });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 
@@ -271,7 +291,7 @@ router.get('/s3', (req, res) => {
  * Save / update off-site S3 cloud configuration
  */
 router.post('/s3', (req, res) => {
-  const { provider, endpoint, region, bucket, accessKey, secretKey, active } = req.body || {};
+  const { provider, endpoint, region, bucket, accessKey, secretKey, prefix, forcePathStyle, active } = req.body || {};
 
   try {
     const config = s3Replication.saveS3Config({
@@ -281,6 +301,8 @@ router.post('/s3', (req, res) => {
       bucket,
       accessKey,
       secretKey,
+      prefix,
+      forcePathStyle,
       active
     });
 
@@ -294,6 +316,8 @@ router.post('/s3', (req, res) => {
         provider,
         region,
         bucket,
+        prefix: config.prefix,
+        forcePathStyle: config.forcePathStyle,
         active: Boolean(active)
       }
     });
@@ -316,6 +340,86 @@ router.post('/s3/test', async (req, res) => {
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+/**
+ * GET /api/backups/s3/objects
+ * List remote backup archives in configured S3 bucket/prefix
+ */
+router.get('/s3/objects', async (req, res) => {
+  try {
+    const objects = await s3Replication.listRemoteObjects();
+    res.json({ success: true, objects });
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+/**
+ * POST /api/backups/s3/pull
+ * Stream a remote S3 archive into local BACKUP_DIR and register it in SQLite backups
+ */
+router.post('/s3/pull', async (req, res) => {
+  const { key } = req.body || {};
+  if (!key || typeof key !== 'string') {
+    return res.status(400).json({ error: 'Remote object key is required.' });
+  }
+
+  try {
+    backupEngine.ensureBackupDir();
+    const pulled = await s3Replication.downloadFromS3(key, backupEngine.getBackupDir());
+    const backup = backupEngine.registerPulledBackup(pulled.filename, {
+      s3Key: pulled.key,
+      sizeBytes: pulled.sizeBytes
+    });
+
+    auditLogger.logEvent({
+      action: 'BACKUP_S3_PULL',
+      user: req.user?.username || 'root',
+      ip: req.clientIp || req.ip || '127.0.0.1',
+      userAgent: req.headers['user-agent'],
+      targetResource: pulled.key,
+      payload: {
+        filename: pulled.filename,
+        sizeBytes: pulled.sizeBytes
+      }
+    });
+
+    res.json({ success: true, backup });
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+/**
+ * DELETE /api/backups/s3/objects
+ * Delete a remote S3 archive by key and log BACKUP_S3_DELETE
+ */
+router.delete('/s3/objects', async (req, res) => {
+  const { key } = req.body || {};
+  if (!key || typeof key !== 'string') {
+    return res.status(400).json({ error: 'Remote object key is required.' });
+  }
+
+  try {
+    const result = await s3Replication.deleteFromS3(key);
+
+    auditLogger.logEvent({
+      action: 'BACKUP_S3_DELETE',
+      user: req.user?.username || 'root',
+      ip: req.clientIp || req.ip || '127.0.0.1',
+      userAgent: req.headers['user-agent'],
+      targetResource: key,
+      payload: {
+        bucket: result.bucket,
+        key
+      }
+    });
+
+    res.json({ success: true, result });
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message });
   }
 });
 

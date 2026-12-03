@@ -5,6 +5,23 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.16.0] - 2026-12-03
+
+### Backup Engine Security & Concurrency Hardening
+- **Cloud Credential Encryption at Rest (`backend/backupCrypto.js`, `s3Replication.js`, `gdriveReplication.js`):** Added `backupCrypto.js` (`AES-256-GCM`, `enc:v1:<iv>:<tag>:<data>` format with transparent legacy plaintext migration) to encrypt `s3_configs.secret_key` and `gdrive_configs` (`client_secret`, `refresh_token`) at rest in SQLite.
+- **Shell-Free Isolated DB Hot-Dumps (`backend/dbBackupAdapter.js`):** Rewrote database hot-dumping to eliminate `exec()` shell interpolation (using `execFileSync` + streaming `spawn`) with isolated `0700` per-run dump directories (`/tmp/nexus_db_dumps_<ts>_<rand>`) and structured warning logs.
+- **Concurrency Locking & Path Safety Guards (`backend/backupEngine.js`, `backend/scheduler.js`):** Added in-flight backup execution locking (`409 Conflict` / `BACKUP_IN_PROGRESS` and cron overlap skip-with-log) plus `validateSafePath()` path-traversal and sensitive-file guards blocking relative paths, `..`, null bytes, `/etc/shadow`, `/etc/gshadow`, `/proc`, `/sys`, and `/dev`.
+
+### Native Zero-Dependency SigV4 S3 Client & Two-Way Sync
+- **Zero-SDK Node.js 22 AWS SigV4 Client (`backend/s3Replication.js`, `backend/package.json`):** Uninstalled `@aws-sdk/client-s3` (25 packages removed) and rewrote `s3Replication.js` using native `node:crypto` + `node:http`/`node:https` supporting streaming `PUT` (`UNSIGNED-PAYLOAD`), `ListObjectsV2`, streaming `GET` download (atomic `.part` rename), and `DELETE`.
+- **Multi-Provider Addressing & Multi-Server Prefixes:** Added configurable **Key Prefix** (`prefix`) and **Force Path Style** (`force_path_style`, auto-enabled for `minio`/`custom`/IP endpoints) for seamless compatibility with Contabo Object Storage, Cloudflare R2, AWS S3, MinIO, Ceph, and Backblaze B2.
+- **Per-Archive Sync Tracking & Retention Coordination (`backend/backupEngine.js`, `backend/scheduler.js`):** Added idempotent `s3_status`, `s3_key`, `s3_synced_at`, and `s3_error` columns, coordinated S3 upload completion prior to retention pruning, and pruned expired remote S3 objects automatically.
+- **Two-Way S3 REST API (`backend/backupRouter.js`):** Added `POST /api/backups/:filename/sync-s3`, `GET /api/backups/s3/objects`, `POST /api/backups/s3/pull`, and `DELETE /api/backups/s3/objects` (with `BACKUP_S3_DELETE` audit logging).
+
+### Frontend Backup UX & Enterprise Setup Guide
+- **Backup Dashboard & Remote S3 Browser (`frontend/src/components/backups/BackupsView.jsx`):** Replaced static cloud badges with live per-archive S3 status pills (`Synced`, `Uploading`, `Failed` with error tooltip, `Local`), added manual **Upload / Retry S3** icon actions, built a **Remote S3** browser sub-tab (**Pull to Local** & **Delete Remote** via `<ConfirmModal>`), added `/etc/letsencrypt` and `/etc/systemd/system` preset path chips, replaced native `window.confirm()` with `<ConfirmModal>`, and polished Light/Dark modal styling.
+- **Interactive Backup & Cloud Setup Guide (`frontend/src/components/backups/BackupSetupGuideModal.jsx`):** Added a responsive 4-tab modal (**Snapshots & Schedules** with copyable cron examples and `BACKUP_ENCRYPTION_KEY` warning, **S3 Object Storage** with dynamic provider selector for R2/Contabo/AWS/MinIO/B2, **Google Drive OAuth2** 5-step walkthrough with copyable Playground URI & scope, and **Restore & Recovery** 3-2-1 guide) wired into both the Backups header and Cloud Sync modal.
+
 ## [1.15.6] - 2026-12-03
 
 ### Terminal Subsystem — Desktop, Mobile & Security Overhaul

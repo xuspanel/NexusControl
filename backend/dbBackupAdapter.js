@@ -1,17 +1,20 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
-const { execSync, exec } = require('node:child_process');
+const crypto = require('node:crypto');
+const { execFileSync, spawn } = require('node:child_process');
 
-const DEFAULT_DUMP_DIR = '/tmp/nexus_db_dumps';
+const DEFAULT_DUMP_DIR = path.join(os.tmpdir(), 'nexus_db_dumps');
 
 /**
- * Check if a systemd unit is currently active
+ * Check if a systemd unit is currently active (zero shell interpolation)
  */
 function isSystemdServiceActive(serviceName) {
   try {
-    const status = execSync(`systemctl is-active ${serviceName} 2>/dev/null`, {
+    const status = execFileSync('systemctl', ['is-active', serviceName], {
       encoding: 'utf8',
-      timeout: 2000
+      timeout: 2000,
+      stdio: ['ignore', 'pipe', 'ignore']
     }).trim();
     return status === 'active';
   } catch {
@@ -23,7 +26,6 @@ function isSystemdServiceActive(serviceName) {
  * Detect running database engines via native Unix domain sockets & systemd
  */
 function detectDatabases() {
-  // 1. MySQL / MariaDB Detection
   const mysqlSockets = [
     '/var/run/mysqld/mysqld.sock',
     '/run/mysqld/mysqld.sock',
@@ -42,7 +44,6 @@ function detectDatabases() {
     isSystemdServiceActive('mariadb');
   const isMysqlActive = mysqlSocketFound || mysqlServiceActive;
 
-  // 2. PostgreSQL Detection
   const pgSockets = [
     '/var/run/postgresql/.s.PGSQL.5432',
     '/run/postgresql/.s.PGSQL.5432',
@@ -56,7 +57,6 @@ function detectDatabases() {
     }
   });
 
-  // Also check if any socket in /var/run/postgresql exists
   if (!pgSocketFound && fs.existsSync('/var/run/postgresql')) {
     try {
       const files = fs.readdirSync('/var/run/postgresql');
@@ -74,78 +74,139 @@ function detectDatabases() {
 }
 
 /**
- * Execute command asynchronously returning a promise
+ * Stream a native process's stdout directly to a file with timeout & zero shell interpolation
  */
-function execPromise(cmd, timeoutMs = 60000) {
+function streamCommandToFile(bin, args, outFilePath, timeoutMs = 300000) {
   return new Promise((resolve, reject) => {
-    exec(cmd, { timeout: timeoutMs }, (error, stdout, stderr) => {
-      if (error) {
-        reject(new Error(stderr || error.message));
+    const proc = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const outStream = fs.createWriteStream(outFilePath, { mode: 0o600 });
+
+    let stderr = '';
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { proc.kill('SIGTERM'); } catch {}
+      try { outStream.destroy(); } catch {}
+      reject(new Error(`${bin} timed out after ${Math.round(timeoutMs / 1000)}s`));
+    }, timeoutMs);
+
+    const finishError = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { proc.kill('SIGTERM'); } catch {}
+      try { outStream.destroy(); } catch {}
+      reject(err);
+    };
+
+    proc.stderr.on('data', (chunk) => {
+      if (stderr.length < 4096) stderr += chunk.toString();
+    });
+
+    proc.on('error', (err) => finishError(new Error(`Failed to spawn ${bin}: ${err.message}`)));
+    outStream.on('error', (err) => finishError(new Error(`Failed writing ${outFilePath}: ${err.message}`)));
+
+    proc.stdout.pipe(outStream);
+
+    let exitCode = null;
+    let streamFinished = false;
+
+    const maybeResolve = () => {
+      if (settled || exitCode === null || !streamFinished) return;
+      settled = true;
+      clearTimeout(timer);
+      if (exitCode === 0) {
+        resolve();
       } else {
-        resolve({ stdout, stderr });
+        reject(new Error(`${bin} exited with code ${exitCode}: ${stderr.trim() || 'unknown error'}`));
       }
+    };
+
+    proc.on('close', (code) => {
+      exitCode = code;
+      if (code !== 0) {
+        outStream.end();
+      }
+      maybeResolve();
+    });
+
+    outStream.on('finish', () => {
+      streamFinished = true;
+      maybeResolve();
     });
   });
 }
 
 /**
- * Dump detected active databases into targetDir
+ * Dump detected active databases into a unique per-run temp directory (mode 0700)
  */
-async function performDatabaseDumps(dumpDir = DEFAULT_DUMP_DIR) {
+async function performDatabaseDumps(customDumpDir = null) {
   const dbs = detectDatabases();
   if (!dbs.mysql && !dbs.postgres) {
-    return { dumped: [], dumpDir: null };
+    return { dumped: [], warnings: [], dumpDir: null };
   }
 
+  const dumpDir =
+    customDumpDir ||
+    path.join(os.tmpdir(), `nexus_db_dumps_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`);
+
   try {
-    if (!fs.existsSync(dumpDir)) {
-      fs.mkdirSync(dumpDir, { recursive: true, mode: 0o700 });
-    }
+    fs.mkdirSync(dumpDir, { recursive: true, mode: 0o700 });
     fs.chmodSync(dumpDir, 0o700);
   } catch (err) {
-    console.error('[DBAdapter] Failed to initialize dump directory:', err.message);
-    return { dumped: [], dumpDir: null };
+    const warnMsg = `Failed to initialize DB dump directory ${dumpDir}: ${err.message}`;
+    console.error(`[DBAdapter] ${warnMsg}`);
+    return { dumped: [], warnings: [warnMsg], dumpDir: null };
   }
 
   const dumped = [];
+  const warnings = [];
 
-  // MySQL Dump
   if (dbs.mysql) {
     const mysqlDumpFile = path.join(dumpDir, 'mysql_dump.sql');
     try {
-      await execPromise(`mysqldump --all-databases --routines --events > "${mysqlDumpFile}"`);
+      await streamCommandToFile('mysqldump', ['--all-databases', '--routines', '--events'], mysqlDumpFile);
       dumped.push('mysql');
     } catch (err) {
-      console.warn('[DBAdapter] Warning: MySQL dump attempt failed (may require configured client auth):', err.message);
-      // Clean up failed partial file if exists
+      const msg = `MySQL/MariaDB dump failed: ${err.message}`;
+      console.warn(`[DBAdapter] ${msg}`);
+      warnings.push(msg);
       if (fs.existsSync(mysqlDumpFile)) {
         try { fs.unlinkSync(mysqlDumpFile); } catch {}
       }
     }
   }
 
-  // PostgreSQL Dump
   if (dbs.postgres) {
     const pgDumpFile = path.join(dumpDir, 'postgres_dump.sql');
     try {
-      // Try sudo -u postgres pg_dumpall first, fallback to pg_dumpall
       try {
-        await execPromise(`sudo -u postgres pg_dumpall > "${pgDumpFile}"`);
+        await streamCommandToFile('sudo', ['-u', 'postgres', 'pg_dumpall'], pgDumpFile);
       } catch {
-        await execPromise(`pg_dumpall > "${pgDumpFile}"`);
+        await streamCommandToFile('pg_dumpall', [], pgDumpFile);
       }
       dumped.push('postgres');
     } catch (err) {
-      console.warn('[DBAdapter] Warning: PostgreSQL dump attempt failed:', err.message);
+      const msg = `PostgreSQL dump failed: ${err.message}`;
+      console.warn(`[DBAdapter] ${msg}`);
+      warnings.push(msg);
       if (fs.existsSync(pgDumpFile)) {
         try { fs.unlinkSync(pgDumpFile); } catch {}
       }
     }
   }
 
+  if (dumped.length === 0) {
+    cleanupDatabaseDumps(dumpDir);
+    return { dumped: [], warnings, dumpDir: null };
+  }
+
   return {
     dumped,
-    dumpDir: dumped.length > 0 ? dumpDir : null
+    warnings,
+    dumpDir
   };
 }
 

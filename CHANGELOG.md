@@ -5,13 +5,19 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.16.1] - 2026-12-04
+## [1.16.2] - 2026-12-05
 
-### Commercial Licensing, Pre-Built Release Distribution & Installer Hardening
-- **Native Ed25519 Licensing Engine & UI (`backend/licenseEngine.js`, `licenseRouter.js`, `LicenseView.jsx`, `TopHeader.jsx`):** Added zero-dependency Node.js 22 Ed25519 (`NX1.*`) offline/online license verification, deterministic SHA-256 machine fingerprinting, 14-day free trial + grace-period + clock-rollback guard, zero-disruption HTTP `402` soft-gating middleware on mutating Pro/Agency actions (leaving live services, telemetry, Terminal, File Manager, Audit Log, and Backup Restores ungated), RBAC + SHA-256 audit logging, the **License & Billing** Settings UI, and non-intrusive TopNav trial/grace/expired banners.
-- **Commercial Release Packager (`scripts/build-release.sh`):** Added an automated pre-built release packager compiling `frontend/dist/` ahead of time (enabling smooth installs on 1 GB RAM VPSes without Vite builds), enforcing a zero-leak pre-pack security audit, emitting `dist/nexuscontrol-v<VERSION>.tar.gz` + `.sha256`, and supporting `--publish` to sync `install.sh` + artifacts to `/opt/nexus-license-server/releases/` and register releases via `POST /v1/admin/releases`.
-- **License-Gated Tarball Installer & Self-Updater (`install.sh`, `update.sh`):** Upgraded `install.sh` (`--license-key`, `--license-server`, `--domain`, `--email`, `--password`, `--port`, `--allow-all`, `--no-ssl`, `--no-docker`, `--non-interactive`) and `update.sh` (`--force`) to download private release tarballs via `X-License-Key`, strictly verify `sha256sum` + `X-Checksum-SHA256`, skip Vite compilation when `frontend/dist/` is pre-built, preserve `.env`/`metrics.db*`, and automatically roll back on post-update `health.sh` failure.
-- **OS, DNF5, Firewall, SELinux & Packaging Hardening (`install.sh`, `uninstall.sh`, `health.sh`, `.env.example`):** Fixed DNF5 Docker CE repo setup (AlmaLinux 10), auto-configured `ufw`/`firewalld` ports and SELinux `httpd_can_network_connect`, added SSE/WebSocket Nginx proxy directives (`proxy_buffering off`, `86400s` timeouts, `X-Forwarded-Proto`), dynamic Nginx cleanup in `uninstall.sh`, dynamic `PORT` checking in `health.sh`, added `.env.example`, synced `nexuscontrol.service`, and scrubbed legacy developer references (`xus.me`, `nxpanel.xus.me.conf`, root `test_*.sh`).
+### Performance, Reliability & Plan Management
+- **Pre-built Production Bundles:** Faster installations and updates with zero on-server frontend compilation (ideal for low-RAM VPS instances).
+- **Hardened Self-Updater:** Added SHA-256 artifact verification and automatic rollback protection if post-update health checks fail.
+- **Plan & Server Management:** Added **Settings → License & Billing** for viewing active plan status and managing server migrations.
+
+## [1.16.1] - 2026-12-03
+
+### Installer, Lifecycle Scripts & Packaging Hardening
+- **Hardened Installer (`install.sh`):** Moved root privilege check before redirects, added `/var/log/nexuscontrol-install.log` logging with an `ERR` trap, pre-flight systemd/disk/RAM checks (with interactive 2 GB swapfile creation on `< 1.5 GB` RAM hosts), full non-interactive CLI flags (`--domain`, `--email`, `--password`, `--port`, `--allow-all`, `--no-ssl`, `--no-docker`, `--non-interactive`), and IP-only installation support (`HOST=0.0.0.0`).
+- **OS, DNF5, Firewall, SELinux & Nginx Fixes (`install.sh`):** Fixed Docker CE repository installation on AlmaLinux 10 / DNF5 (`dnf config-manager addrepo --from-repofile=...`), auto-opened required ports (`80/tcp`, `443/tcp`, `51820/udp`, or custom `--port`) on active `ufw`/`firewalld`, enabled SELinux `httpd_can_network_connect` on Enforcing RHEL/AlmaLinux/Rocky hosts, added SSE/WebSocket Nginx proxy directives (`proxy_buffering off`, `86400s` timeouts, `X-Forwarded-Proto`), validated with `nginx -t` without clobbering brownfield default sites, supported `--register-unsafely-without-email` Certbot fallback, safely quoted `.env` values, preserved existing `.env`/`metrics.db` on reinstall, corrected post-install banner to print `Username: admin`, and added an off-server `BACKUP_ENCRYPTION_KEY` reminder.
+- **Hardened Lifecycle Scripts (`update.sh`, `uninstall.sh`, `health.sh`):** Added `set -euo pipefail`, root checks, `*/node_modules` pre-update tar exclusions, dynamic Nginx vHost detection/removal in `uninstall.sh`, dynamic `PORT` parsing in `health.sh`, `.env.example`, and synced `nexuscontrol.service`.
 
 ## [1.16.0] - 2026-12-03
 

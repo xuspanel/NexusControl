@@ -1,6 +1,6 @@
 # NexusControl — Enterprise VPS Control Plane & Operations Engine
 
-[![Version](https://img.shields.io/badge/Version-v1.16.1-0ea5e9?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v1.16.2-0ea5e9?style=flat-square)](CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/Node.js-v22%20LTS-68a063?style=flat-square&logo=node.js)](https://nodejs.org)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 [![Architecture](https://img.shields.io/badge/Arch-x86__64%20%7C%20aarch64-8957e5?style=flat-square)](https://github.com/xuspanel/NexusControl)

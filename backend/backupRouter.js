@@ -6,6 +6,7 @@ const auditLogger = require('./auditLogger');
 const dbBackupAdapter = require('./dbBackupAdapter');
 const s3Replication = require('./s3Replication');
 const gdriveReplication = require('./gdriveReplication');
+const { requireLicense } = require('./licenseEngine');
 
 const router = express.Router();
 
@@ -178,7 +179,7 @@ router.get('/jobs', (req, res) => {
  * POST /api/backups/jobs
  * Register a new scheduled cron backup job
  */
-router.post('/jobs', (req, res) => {
+router.post('/jobs', requireLicense(), (req, res) => {
   const { name, cronSchedule, targetPaths, retentionLimit } = req.body || {};
 
   try {
@@ -290,7 +291,7 @@ router.get('/s3', (req, res) => {
  * POST /api/backups/s3
  * Save / update off-site S3 cloud configuration
  */
-router.post('/s3', (req, res) => {
+router.post('/s3', requireLicense('s3_sync'), (req, res) => {
   const { provider, endpoint, region, bucket, accessKey, secretKey, prefix, forcePathStyle, active } = req.body || {};
 
   try {
@@ -440,7 +441,7 @@ router.get('/gdrive', (req, res) => {
  * POST /api/backups/gdrive
  * Save Google Drive OAuth2 replication configuration
  */
-router.post('/gdrive', (req, res) => {
+router.post('/gdrive', requireLicense('gdrive_sync'), (req, res) => {
   const { clientId, clientSecret, refreshToken, folderId, active } = req.body || {};
 
   try {

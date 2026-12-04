@@ -45,6 +45,8 @@ const mysqlEngine = require('./mysqlEngine');
 const mysqlRouter = require('./mysqlRouter');
 const appHubRouter = require('./appHubRouter');
 const sslRouter = require('./sslRouter');
+const licenseEngine = require('./licenseEngine');
+const licenseRouter = require('./licenseRouter');
 
 // Ensure system storage directories exist on boot
 trash.initTrash().then(() => console.log('[BOOT] Trash directory initialized at /opt/NexusControl/.trash')).catch(err => console.error('[BOOT ERROR] Trash init:', err));
@@ -795,11 +797,15 @@ app.use('/api/apps', auth.authMiddleware, appHubRouter);
 // Protected SSL & Let's Encrypt Engine Endpoints
 app.use('/api/ssl', auth.authMiddleware, auth.requireRole(['superadmin', 'operator'], 'security'), sslRouter);
 
+// Protected Licensing & Billing Endpoints (status available to all authenticated users; mutations SuperAdmin only)
+app.use('/api/license', auth.authMiddleware, licenseRouter);
+
 if (process.env.NODE_ENV !== 'test') {
   dockerEngine.startBackgroundSampling(3500);
   scheduler.initScheduler();
   postgresEngine.initPostgresSuperuser();
   mysqlEngine.initMysqlSuperuser();
+  licenseEngine.startHeartbeatTimer();
 }
 
 // Health check endpoint for internal monitoring
@@ -832,7 +838,10 @@ if (process.env.NODE_ENV !== 'test' && require.main === module) {
   });
 
   const handleGracefulShutdown = (signal) => {
-    console.log(`[NexusControl] Received ${signal}. Cleaning up active terminal PTY sessions...`);
+    console.log(`[NexusControl] Received ${signal}. Cleaning up active terminal PTY sessions & timers...`);
+    try {
+      licenseEngine.stopHeartbeatTimer();
+    } catch {}
     try {
       const cleaned = terminalSessions.destroyAllSessions();
       console.log(`[NexusControl] Destroyed ${cleaned} active PTY session(s).`);

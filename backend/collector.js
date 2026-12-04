@@ -62,7 +62,7 @@ function initStaticInfo() {
 // Background public IP resolver
 function refreshPublicIp() {
   exec('curl -s -m 3 https://api.ipify.org || curl -s -m 3 ifconfig.me', (err, stdout) => {
-    if (!err && stdout.trim()) {
+    if (!err && typeof stdout === 'string' && stdout.trim()) {
       cachedPublicIp = stdout.trim();
     } else if (!cachedPublicIp) {
       cachedPublicIp = cachedPrivateIp || '127.0.0.1';
@@ -73,7 +73,7 @@ function refreshPublicIp() {
 // Background ping tracker to 1.1.1.1
 function refreshPing() {
   exec('ping -c 1 -W 2 1.1.1.1', (err, stdout) => {
-    if (!err && stdout) {
+    if (!err && typeof stdout === 'string' && stdout) {
       const match = stdout.match(/time=([\d.]+)\s*ms/);
       if (match) {
         cachedPing = parseFloat(match[1]);

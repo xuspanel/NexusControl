@@ -7,7 +7,9 @@ import {
   Server,
   Radio,
   Menu,
-  Bell
+  Bell,
+  KeyRound,
+  AlertTriangle
 } from 'lucide-react';
 import { getNavItem } from '../../config/navigation';
 import { useAuth } from '../../context/AuthContext';
@@ -19,6 +21,7 @@ export default function TopHeader({
   sidebarCollapsed,
   telemetry,
   connected,
+  licenseStatus,
   onOpenCommandPalette
 }) {
   const { role, username } = useAuth();
@@ -86,6 +89,41 @@ export default function TopHeader({
         >
           <Search className="w-4 h-4" />
         </button>
+
+        {/* Subtle License Trial / Grace / Expired Pill */}
+        {licenseStatus?.state === 'trial_active' && Number(licenseStatus.daysRemaining) <= 5 && (
+          <button
+            onClick={() => onSelectTab?.('license')}
+            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 transition-colors cursor-pointer"
+            title="Activate NexusControl License"
+          >
+            <KeyRound className="w-3 h-3" />
+            <span>
+              Trial: {licenseStatus.daysRemaining} {licenseStatus.daysRemaining === 1 ? 'day' : 'days'} left → Activate
+            </span>
+          </button>
+        )}
+        {licenseStatus?.state === 'grace_period' && (
+          <button
+            onClick={() => onSelectTab?.('license')}
+            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-500/35 transition-colors cursor-pointer"
+            title="License is in offline grace period — click to manage"
+          >
+            <AlertTriangle className="w-3 h-3" />
+            <span>Grace Period</span>
+          </button>
+        )}
+        {licenseStatus?.state === 'expired' && (
+          <button
+            onClick={() => onSelectTab?.('license')}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/35 transition-colors cursor-pointer"
+            title="License expired — click to activate"
+          >
+            <AlertTriangle className="w-3 h-3" />
+            <span className="hidden xs:inline">License Expired → Activate</span>
+            <span className="xs:hidden">Expired</span>
+          </button>
+        )}
 
         {/* Live Mini Hardware Health Chips */}
         <div className="hidden lg:flex items-center space-x-2 text-xs font-mono">

@@ -6,6 +6,7 @@ const db = require('./db');
 const auditLogger = require('./auditLogger');
 const { requireRole } = require('./auth');
 const wireguardEngine = require('./wireguardEngine');
+const { requireLicense } = require('./licenseEngine');
 
 // All User Management endpoints strictly require superadmin role
 router.use(requireRole(['superadmin']));
@@ -27,7 +28,7 @@ router.get('/', (req, res) => {
  * POST /api/users
  * Create a new user with generated TOTP secret and QR code, with optional WireGuard VPN profile
  */
-router.post('/', async (req, res) => {
+router.post('/', requireLicense('rbac'), async (req, res) => {
   const {
     username,
     password,

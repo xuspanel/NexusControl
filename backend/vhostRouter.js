@@ -3,6 +3,7 @@ const router = express.Router();
 const vhostEngine = require('./vhostEngine');
 const portInspector = require('./portInspector');
 const auditLogger = require('./auditLogger');
+const { requireLicense } = require('./licenseEngine');
 
 /**
  * Enterprise Nginx vHost & Domain Management REST API
@@ -121,7 +122,7 @@ router.put('/:domain/config', async (req, res) => {
 });
 
 // 6. Create New Virtual Host with Atomic Staging & Syntax Testing
-router.post('/', async (req, res) => {
+router.post('/', requireLicense(), async (req, res) => {
   try {
     const { domain, type, target, upstreamPort, clientMaxBodySize, supportWebSocket, supportSse, redirectCode, webRoot, autoSsl, email } = req.body || {};
 

@@ -21,6 +21,7 @@ import UsersView from './components/users/UsersView';
 import WireGuardView from './components/network/WireGuardView';
 import AlertsView from './components/settings/AlertsView';
 import UpdatesView from './components/settings/UpdatesView';
+import LicenseView from './components/settings/LicenseView';
 import SystemWizard from './components/wizard/SystemWizard';
 import PostgresManager from './components/database/PostgresManager';
 import RedisManager from './components/redis/RedisManager';
@@ -59,8 +60,29 @@ export default function App() {
   // Navigation state: 'overview' | 'files' | 'terminal' | 'docker' | 'vhosts' | 'audit'
   const [activeTab, setActiveTab] = useState('overview');
   const [toast, setToast] = useState(null);
+  const [licenseStatus, setLicenseStatus] = useState(null);
   const [pendingTerminalCommand, setPendingTerminalCommand] = useState(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+
+  // Fetch license status once authenticated
+  useEffect(() => {
+    if (!isAuthenticated || !token) {
+      setLicenseStatus(null);
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/license/status', {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) setLicenseStatus(data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, token]);
 
   // Persistent sidebar collapse state
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -218,6 +240,7 @@ export default function App() {
         sidebarCollapsed={sidebarCollapsed}
         telemetry={telemetry}
         connected={connected}
+        licenseStatus={licenseStatus}
         onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
       />
 
@@ -227,6 +250,44 @@ export default function App() {
           sidebarCollapsed ? 'pl-0 md:pl-16' : 'pl-0 md:pl-16 xl:pl-60'
         }`}
       >
+        {/* Non-Intrusive License Grace Period / Expired Banner */}
+        {licenseStatus && (licenseStatus.state === 'grace_period' || licenseStatus.state === 'expired') && activeTab !== 'license' && (
+          <div className="mx-auto max-w-7xl px-3 sm:px-6 lg:px-8 pt-2 pb-1">
+            <div
+              className={`rounded-xl border px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                licenseStatus.state === 'expired'
+                  ? 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+                  : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
+              }`}
+            >
+              <span>
+                {licenseStatus.state === 'expired' ? (
+                  <>
+                    <strong>License Expired:</strong> Activate a license to unlock configuration changes. Live services and backup restores continue unaffected.
+                  </>
+                ) : (
+                  <>
+                    <strong>License Grace Period ({licenseStatus.daysRemaining} {licenseStatus.daysRemaining === 1 ? 'day' : 'days'} left):</strong>{' '}
+                    {licenseStatus.clockTamper
+                      ? 'System clock rollback detected — refresh license verification.'
+                      : 'Full access remains active. Renew or refresh your license to avoid interruption.'}
+                  </>
+                )}
+              </span>
+              <button
+                onClick={() => setActiveTab('license')}
+                className={`px-3 py-1 rounded-lg font-semibold whitespace-nowrap self-start sm:self-center transition-colors cursor-pointer ${
+                  licenseStatus.state === 'expired'
+                    ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                    : 'bg-amber-600 hover:bg-amber-500 text-white'
+                }`}
+              >
+                License & Billing →
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Two-Factor Authentication Onboarding Banner */}
         <TwoFactorBanner onShowToast={showToast} />
 
@@ -318,7 +379,11 @@ export default function App() {
           </main>
         ) : activeTab === 'updates' || activeTab === 'settings' ? (
           <main className="max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4">
-            <UpdatesView token={token} onShowToast={showToast} />
+            <UpdatesView token={token} onShowToast={showToast} onLicenseChanged={setLicenseStatus} />
+          </main>
+        ) : activeTab === 'license' || activeTab === 'billing' ? (
+          <main className="max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4">
+            <LicenseView token={token} onShowToast={showToast} onLicenseChanged={setLicenseStatus} />
           </main>
         ) : activeTab === 'wizard' || activeTab === 'optimizer' ? (
           <main className="max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4">

@@ -47,6 +47,10 @@ beforeAll(() => {
   if (wireguardEngine && typeof wireguardEngine.initDb === 'function') {
     wireguardEngine.initDb(inMemoryDb);
   }
+  const licenseEngine = require('../licenseEngine');
+  if (licenseEngine && typeof licenseEngine.initDb === 'function') {
+    licenseEngine.initDb(inMemoryDb);
+  }
 });
 
 afterAll(() => {

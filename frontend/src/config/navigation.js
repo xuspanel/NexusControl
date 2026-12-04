@@ -17,7 +17,8 @@ import {
   Layers,
   ShieldAlert,
   Rocket,
-  Lock
+  Lock,
+  KeyRound
 } from 'lucide-react';
 
 /**
@@ -260,6 +261,16 @@ export const NAV_ITEMS = [
     shortcut: 'u',
     primaryMobile: false,
     roles: ['superadmin', 'operator', 'viewer']
+  },
+  {
+    id: 'license',
+    label: 'License & Billing',
+    description: 'Ed25519 license activation, seat status & machine fingerprint',
+    icon: 'KeyRound',
+    iconComponent: KeyRound,
+    shortcut: 'l',
+    primaryMobile: false,
+    roles: ['superadmin', 'operator', 'viewer']
   }
 ];
 
@@ -294,7 +305,8 @@ const ALIAS_MAP = {
   intrusion: 'security',
   ssl: 'ssl',
   certificates: 'ssl',
-  letsencrypt: 'ssl'
+  letsencrypt: 'ssl',
+  billing: 'license'
 };
 
 export function getNavItem(id) {

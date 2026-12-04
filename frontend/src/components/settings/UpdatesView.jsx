@@ -16,13 +16,15 @@ import {
   Info,
   Loader2,
   AlertCircle,
-  Package
+  Package,
+  KeyRound
 } from 'lucide-react';
 import OsUpdatesSection from './OsUpdatesSection';
+import LicenseView from './LicenseView';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 
-export default function UpdatesView({ token, onShowToast }) {
+export default function UpdatesView({ token, onShowToast, onLicenseChanged }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [updateData, setUpdateData] = useState(null);
@@ -278,8 +280,8 @@ export default function UpdatesView({ token, onShowToast }) {
         </div>
       </div>
 
-      {/* 2. Section Selector Tabs: OS System Packages vs NexusControl Engine */}
-      <div className="flex items-center gap-2 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 w-fit">
+      {/* 2. Section Selector Tabs: OS System Packages vs NexusControl Engine vs License & Billing */}
+      <div className="flex items-center flex-wrap gap-2 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 w-fit">
         <button
           onClick={() => setActiveSection('os')}
           className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
@@ -306,10 +308,24 @@ export default function UpdatesView({ token, onShowToast }) {
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           )}
         </button>
+
+        <button
+          onClick={() => setActiveSection('license')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            activeSection === 'license'
+              ? 'bg-white dark:bg-zinc-800 text-sky-600 dark:text-sky-400 shadow-xs'
+              : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+          }`}
+        >
+          <KeyRound className="w-3.5 h-3.5" />
+          <span>License & Billing</span>
+        </button>
       </div>
 
       {activeSection === 'os' ? (
         <OsUpdatesSection token={token} onShowToast={onShowToast} />
+      ) : activeSection === 'license' ? (
+        <LicenseView token={token} onShowToast={onShowToast} onLicenseChanged={onLicenseChanged} />
       ) : (
         <>
           {/* 2. Loading State */}

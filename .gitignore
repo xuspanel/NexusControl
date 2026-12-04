@@ -5,6 +5,7 @@ npm-debug.log
 update.log
 
 # Build Artifacts
+/dist/
 frontend/dist/
 .vite/
 

@@ -17,8 +17,10 @@ ALLOW_ALL=0
 NO_SSL=0
 NO_DOCKER=0
 LICENSE_KEY=""
+LICENSE_SERVER="${NEXUS_LICENSE_SERVER:-https://license.xus.me}"
 NON_INTERACTIVE=0
 REPO_URL="${NEXUS_REPO_URL:-https://github.com/xuspanel/NexusControl.git}"
+USED_RELEASE_TARBALL=0
 
 usage() {
   cat <<'EOF'
@@ -32,7 +34,8 @@ Options:
   --allow-all            Set ALLOWED_IPS=0.0.0.0/0 without IP restriction prompt
   --no-ssl               Skip Let's Encrypt SSL provisioning (HTTP or IP-only)
   --no-docker            Skip Docker Engine installation
-  --license-key <key>    Commercial license key to store in .env
+  --license-key <key>    Commercial license key for private release tarball & auto-activation
+  --license-server <url> Commercial license & release server URL (default: https://license.xus.me)
   --non-interactive      Run unattended with zero interactive prompts
   -h, --help             Show this help message and exit
 EOF
@@ -72,6 +75,10 @@ while [ $# -gt 0 ]; do
       LICENSE_KEY="${2:-}"
       shift 2
       ;;
+    --license-server)
+      LICENSE_SERVER="${2:-https://license.xus.me}"
+      shift 2
+      ;;
     --non-interactive)
       NON_INTERACTIVE=1
       shift
@@ -87,6 +94,9 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+# Normalize license server URL (strip trailing slashes)
+LICENSE_SERVER="${LICENSE_SERVER%/}"
 
 # Validate port number
 if ! [[ "${PANEL_PORT}" =~ ^[0-9]+$ ]] || [ "${PANEL_PORT}" -lt 1 ] || [ "${PANEL_PORT}" -gt 65535 ]; then
@@ -412,9 +422,119 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# Phase 2: Directory Scaffolding, Preserve-Data Safety & Security
+# Phase 2: Directory Scaffolding, Commercial Tarball Fetch & Preserve-Data Safety
 # ------------------------------------------------------------------------------
-log_info "Phase 2: Directory Scaffolding & Security..."
+log_info "Phase 2: Directory Scaffolding & Application Acquisition..."
+
+# Extract license_id from an NX1.* token if needed so X-License-Key works with both short keys and signed tokens
+resolve_license_header_key() {
+  local raw="$1"
+  if [[ "${raw}" == NX1.* ]]; then
+    node -e '
+      try {
+        const parts = process.argv[1].trim().split(".");
+        const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+        process.stdout.write(String(payload.license_id || process.argv[1]).trim());
+      } catch {
+        process.stdout.write(process.argv[1].trim());
+      }
+    ' "${raw}"
+  else
+    printf '%s' "${raw}"
+  fi
+}
+
+# Download, SHA-256 verify, and extract a pre-built commercial release tarball
+fetch_and_extract_release_tarball() {
+  local target_dir="$1"
+  local header_key
+  header_key="$(resolve_license_header_key "${LICENSE_KEY}")"
+
+  log_info "Querying latest commercial release from ${LICENSE_SERVER}/v1/releases/latest..."
+  local meta_json
+  meta_json="$(curl -fsSL \
+    -H "X-License-Key: ${header_key}" \
+    -H "Accept: application/json" \
+    "${LICENSE_SERVER}/v1/releases/latest")"
+
+  local parsed_meta
+  parsed_meta="$(node -e '
+    const data = JSON.parse(process.argv[1]);
+    if (!data.version || !data.sha256) {
+      console.error("Release metadata missing version or sha256.");
+      process.exit(1);
+    }
+    const dl = data.downloadUrl || "";
+    process.stdout.write([data.version, String(data.sha256).toLowerCase(), dl].join("\t"));
+  ' "${meta_json}")"
+
+  local release_version expected_sha256 download_url_raw
+  IFS=$'\t' read -r release_version expected_sha256 download_url_raw <<< "${parsed_meta}"
+
+  local download_url
+  if [[ "${download_url_raw}" =~ ^https?:// ]]; then
+    download_url="${download_url_raw}"
+  else
+    download_url="${LICENSE_SERVER}/v1/releases/download/${release_version}"
+  fi
+
+  local tmp_work
+  tmp_work="$(mktemp -d)"
+  local tmp_tar="${tmp_work}/nexuscontrol-v${release_version}.tar.gz"
+  local tmp_headers="${tmp_work}/response.headers"
+
+  log_info "Downloading NexusControl v${release_version} release tarball..."
+  if ! curl -fsSL \
+    -H "X-License-Key: ${header_key}" \
+    -D "${tmp_headers}" \
+    -o "${tmp_tar}" \
+    "${download_url}"; then
+    rm -rf "${tmp_work}"
+    log_error "Failed to download release tarball from ${download_url}."
+    exit 1
+  fi
+
+  # Verify SHA-256 checksum against metadata AND X-Checksum-SHA256 response header
+  local actual_sha256 header_sha256
+  actual_sha256="$(sha256sum "${tmp_tar}" | awk '{print tolower($1)}')"
+  header_sha256="$(grep -i '^X-Checksum-SHA256:' "${tmp_headers}" 2>/dev/null | tail -n 1 | cut -d ':' -f2- | tr -d '[:space:]\r' | tr '[:upper:]' '[:lower:]' || true)"
+
+  if [ "${actual_sha256}" != "${expected_sha256}" ]; then
+    rm -rf "${tmp_work}"
+    log_error "SHA-256 checksum mismatch! Expected ${expected_sha256}, got ${actual_sha256}. Aborting installation."
+    exit 1
+  fi
+
+  if [ -n "${header_sha256}" ] && [ "${actual_sha256}" != "${header_sha256}" ]; then
+    rm -rf "${tmp_work}"
+    log_error "X-Checksum-SHA256 header mismatch! Header ${header_sha256}, actual ${actual_sha256}. Aborting installation."
+    exit 1
+  fi
+
+  log_success "SHA-256 checksum verified (${actual_sha256})."
+
+  mkdir -p "${target_dir}"
+  tar -xzf "${tmp_tar}" -C "${target_dir}"
+  rm -rf "${tmp_work}"
+
+  USED_RELEASE_TARBALL=1
+  log_success "Extracted NexusControl v${release_version} into ${target_dir}."
+}
+
+# Prompt for license key interactively if omitted and not inside an existing git checkout
+if [ -z "${LICENSE_KEY}" ] && [ ! -d "${INSTALL_DIR}/.git" ] && can_prompt_tty; then
+  read -r -p "Enter your NexusControl License Key (or leave blank for dev git checkout): " LICENSE_KEY < /dev/tty || true
+fi
+
+acquire_application_source() {
+  local target_dir="$1"
+  if [ -n "${LICENSE_KEY}" ]; then
+    fetch_and_extract_release_tarball "${target_dir}"
+  else
+    log_info "No license key provided — cloning repository from ${REPO_URL}..."
+    git clone "${REPO_URL}" "${target_dir}"
+  fi
+}
 
 PRESERVED_DATA_DIR=""
 HAS_PRESERVED_ENV=0
@@ -434,14 +554,14 @@ if [ -d "${INSTALL_DIR}" ]; then
     done
     log_success "Preserved data staged safely at ${PRESERVED_DATA_DIR}."
     rm -rf "${INSTALL_DIR}"
-    git clone "${REPO_URL}" "${INSTALL_DIR}"
+    acquire_application_source "${INSTALL_DIR}"
   else
     log_warn "Directory ${INSTALL_DIR} already exists without a valid NexusControl installation."
     if can_prompt_tty; then
       read -r -p "Wipe ${INSTALL_DIR} and perform a clean installation? [y/N]: " WIPE_CONFIRM < /dev/tty || WIPE_CONFIRM="n"
       if [[ "${WIPE_CONFIRM}" =~ ^[Yy]$ ]]; then
         rm -rf "${INSTALL_DIR}"
-        git clone "${REPO_URL}" "${INSTALL_DIR}"
+        acquire_application_source "${INSTALL_DIR}"
       else
         log_error "Installation aborted by user."
         exit 1
@@ -452,7 +572,7 @@ if [ -d "${INSTALL_DIR}" ]; then
     fi
   fi
 else
-  git clone "${REPO_URL}" "${INSTALL_DIR}"
+  acquire_application_source "${INSTALL_DIR}"
 fi
 
 # Restore preserved database / secrets if staged
@@ -577,6 +697,11 @@ if [ "${HAS_PRESERVED_ENV}" -eq 1 ]; then
     else
       echo "LICENSE_KEY=$(env_quote "${LICENSE_KEY}")" >> "${INSTALL_DIR}/backend/.env"
     fi
+    if grep -q '^LICENSE_SERVER_URL=' "${INSTALL_DIR}/backend/.env" 2>/dev/null; then
+      sed -i "s|^LICENSE_SERVER_URL=.*|LICENSE_SERVER_URL=$(env_quote "${LICENSE_SERVER}")|" "${INSTALL_DIR}/backend/.env"
+    else
+      echo "LICENSE_SERVER_URL=$(env_quote "${LICENSE_SERVER}")" >> "${INSTALL_DIR}/backend/.env"
+    fi
   fi
 else
   ADMIN_PASSWORD="${INPUT_ADMIN_PASSWORD:-$(openssl rand -base64 14 | tr -d '/+=' | head -c 16)}"
@@ -601,6 +726,7 @@ else
     echo "SMTP_PASS=$(env_quote "${SMTP_PASS}")"
     if [ -n "${LICENSE_KEY}" ]; then
       echo "LICENSE_KEY=$(env_quote "${LICENSE_KEY}")"
+      echo "LICENSE_SERVER_URL=$(env_quote "${LICENSE_SERVER}")"
     fi
   } > "${INSTALL_DIR}/backend/.env"
 
@@ -625,11 +751,15 @@ if [ -d "node_modules/bcrypt" ]; then
 fi
 log_success "Backend dependencies resolved."
 
-cd "${INSTALL_DIR}/frontend"
-log_info "Building frontend static assets with Vite..."
-npm install --include=dev
-npm run build
-log_success "Frontend compiled to ${INSTALL_DIR}/frontend/dist."
+if [ -f "${INSTALL_DIR}/frontend/dist/index.html" ] && { [ "${USED_RELEASE_TARBALL}" -eq 1 ] || [ ! -f "${INSTALL_DIR}/frontend/package.json" ]; }; then
+  log_success "Pre-built frontend bundle detected (${INSTALL_DIR}/frontend/dist/index.html) — skipping npm install & Vite build."
+else
+  cd "${INSTALL_DIR}/frontend"
+  log_info "Building frontend static assets with Vite..."
+  npm install --include=dev
+  npm run build
+  log_success "Frontend compiled to ${INSTALL_DIR}/frontend/dist."
+fi
 
 # Systemd Service Creation
 log_info "Configuring systemd service (/etc/systemd/system/nexuscontrol.service)..."

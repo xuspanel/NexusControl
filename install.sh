@@ -534,6 +534,9 @@ acquire_application_source() {
     log_info "No license key provided — cloning repository from ${REPO_URL}..."
     git clone "${REPO_URL}" "${target_dir}"
   fi
+  chmod 755 "${target_dir}"/*.sh 2>/dev/null || true
+  chmod 755 "${target_dir}/scripts"/*.sh 2>/dev/null || true
+  [ -f "${target_dir}/backend/cronWrapper.js" ] && chmod 755 "${target_dir}/backend/cronWrapper.js" || true
 }
 
 PRESERVED_DATA_DIR=""

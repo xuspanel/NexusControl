@@ -89,6 +89,86 @@ describe('Ed25519 Offline-First Licensing Engine & Soft-Gating Suite', () => {
       expect(status.daysRemaining).toBe(0);
       expect(status.features).toEqual([]);
     });
+
+    test('syncTrialWithServer overwrites fresh local trial_started_at when server reports an earlier start (20 days ago)', async () => {
+      const originalFetch = global.fetch;
+      const twentyDaysAgoIso = new Date(Date.now() - 20 * DAY_MS).toISOString();
+      process.env.LICENSE_SERVER_URL = 'https://license.example.test';
+
+      global.fetch = jest.fn().mockResolvedValue({
+        status: 200,
+        ok: true,
+        json: async () => ({ trialStartedAt: twentyDaysAgoIso })
+      });
+
+      try {
+        const result = await licenseEngine.syncTrialWithServer();
+        expect(result.synced).toBe(true);
+        expect(result.updated).toBe(true);
+        expect(global.fetch).toHaveBeenCalledWith(
+          'https://license.example.test/v1/trial/start',
+          expect.objectContaining({
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ machineHash: licenseEngine.getMachineHash() })
+          })
+        );
+
+        const status = licenseEngine.getLicenseStatus();
+        expect(status.state).toBe('expired');
+        expect(status.tier).toBe('trial');
+        expect(status.daysRemaining).toBe(0);
+      } finally {
+        global.fetch = originalFetch;
+        delete process.env.LICENSE_SERVER_URL;
+      }
+    });
+
+    test('syncTrialWithServer preserves local trial_started_at when server returns a newer timestamp', async () => {
+      const originalFetch = global.fetch;
+      const fiveDaysAgoIso = new Date(Date.now() - 5 * DAY_MS).toISOString();
+      const oneDayAgoIso = new Date(Date.now() - 1 * DAY_MS).toISOString();
+      resetLicenseRow({ trialStartedAt: fiveDaysAgoIso });
+      process.env.LICENSE_SERVER_URL = 'https://license.example.test';
+
+      global.fetch = jest.fn().mockResolvedValue({
+        status: 200,
+        ok: true,
+        json: async () => ({ trialStartedAt: oneDayAgoIso })
+      });
+
+      try {
+        const result = await licenseEngine.syncTrialWithServer();
+        expect(result.synced).toBe(true);
+        expect(result.updated).toBe(false);
+
+        const row = licenseEngine._getDb().prepare('SELECT trial_started_at FROM license_state WHERE id = 1').get();
+        expect(row.trial_started_at).toBe(fiveDaysAgoIso);
+      } finally {
+        global.fetch = originalFetch;
+        delete process.env.LICENSE_SERVER_URL;
+      }
+    });
+
+    test('syncTrialWithServer fails gracefully when server is unreachable and keeps local trial_active', async () => {
+      const originalFetch = global.fetch;
+      process.env.LICENSE_SERVER_URL = 'https://license.example.test';
+
+      global.fetch = jest.fn().mockRejectedValue(new Error('ETIMEDOUT'));
+
+      try {
+        const result = await licenseEngine.syncTrialWithServer();
+        expect(result.synced).toBe(false);
+        expect(result.updated).toBe(false);
+
+        const status = licenseEngine.getLicenseStatus();
+        expect(status.state).toBe('trial_active');
+        expect(status.daysRemaining).toBe(14);
+      } finally {
+        global.fetch = originalFetch;
+        delete process.env.LICENSE_SERVER_URL;
+      }
+    });
   });
 
   describe('Ed25519 NX1 Token Verification Across Tiers', () => {

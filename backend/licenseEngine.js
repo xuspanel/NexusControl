@@ -49,6 +49,7 @@ let updateTokenStmt;
 let updateVerifiedStmt;
 let updateHeartbeatStmt;
 let updateCachedStatusStmt;
+let updateTrialStartedStmt;
 let clearTokenStmt;
 
 /**
@@ -334,6 +335,12 @@ function initDb(databaseInstance) {
     WHERE id = 1
   `);
 
+  updateTrialStartedStmt = db.prepare(`
+    UPDATE license_state
+    SET trial_started_at = ?, updated_at = ?
+    WHERE id = 1
+  `);
+
   clearTokenStmt = db.prepare(`
     UPDATE license_state
     SET license_token = NULL, cached_status = NULL, updated_at = ?
@@ -348,6 +355,8 @@ function initDb(databaseInstance) {
     activateLicense(envKey).catch((err) => {
       console.warn('[LicenseEngine] Auto-activation from LICENSE_KEY failed:', err.message);
     });
+  } else if (!row.license_token && process.env.NODE_ENV !== 'test') {
+    syncTrialWithServer().catch(() => {});
   }
 }
 
@@ -617,6 +626,52 @@ async function activateLicense(licenseKeyInput) {
 }
 
 /**
+ * Sync 14-day trial start timestamp with remote license server to prevent local DB reset tampering.
+ * Fails silently when offline/air-gapped without crashing or blocking startup.
+ */
+async function syncTrialWithServer() {
+  const row = ensureSingletonRow();
+  if (row.license_token) {
+    return { synced: false, updated: false, reason: 'licensed' };
+  }
+
+  const serverUrl = (process.env.LICENSE_SERVER_URL || '').trim().replace(/\/+$/, '');
+  if (!serverUrl) {
+    return { synced: false, updated: false, reason: 'no_server_url' };
+  }
+
+  try {
+    const currentMachineHash = getMachineHash();
+    const response = await fetch(`${serverUrl}/v1/trial/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ machineHash: currentMachineHash }),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+    });
+
+    if (response.status !== 200) {
+      return { synced: false, updated: false, status: response.status };
+    }
+
+    const data = await response.json().catch(() => null);
+    const trialStartedAt = data && typeof data.trialStartedAt === 'string' ? data.trialStartedAt.trim() : '';
+    const serverStartMs = Date.parse(trialStartedAt);
+    const localStartMs = row.trial_started_at ? Date.parse(row.trial_started_at) : NaN;
+
+    if (Number.isFinite(serverStartMs) && (!Number.isFinite(localStartMs) || serverStartMs < localStartMs)) {
+      const nowIso = new Date().toISOString();
+      updateTrialStartedStmt.run(trialStartedAt, nowIso);
+      return { synced: true, updated: true, trialStartedAt };
+    }
+
+    return { synced: true, updated: false, trialStartedAt: row.trial_started_at };
+  } catch {
+    // Offline or air-gapped VPS: silently keep local trial_started_at
+    return { synced: false, updated: false };
+  }
+}
+
+/**
  * Refresh license status via local Ed25519 verification + optional online heartbeat
  */
 async function refreshLicense() {
@@ -624,6 +679,7 @@ async function refreshLicense() {
   const currentMachineHash = getMachineHash();
 
   if (!row.license_token) {
+    await syncTrialWithServer();
     return getLicenseStatus();
   }
 
@@ -801,6 +857,7 @@ module.exports = {
   getMachineHash,
   parseAndVerifyToken,
   getLicenseStatus,
+  syncTrialWithServer,
   activateLicense,
   refreshLicense,
   deactivateLicense,

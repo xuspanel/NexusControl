@@ -150,15 +150,10 @@ elif [ -f "${REPO_ROOT}/.env.example" ]; then
   cp -a "${REPO_ROOT}/.env.example" "${STAGING_DIR}/.env.example"
 fi
 
-# Ensure executable permissions on operational scripts
-chmod +x \
-  "${STAGING_DIR}/install.sh" \
-  "${STAGING_DIR}/update.sh" \
-  "${STAGING_DIR}/health.sh" \
-  "${STAGING_DIR}/diagnose.sh" \
-  "${STAGING_DIR}/uninstall.sh" 2>/dev/null || true
-[ -f "${STAGING_DIR}/logs.sh" ] && chmod +x "${STAGING_DIR}/logs.sh"
-[ -f "${STAGING_DIR}/backend/cronWrapper.js" ] && chmod +x "${STAGING_DIR}/backend/cronWrapper.js"
+# Ensure executable permissions (0755) on all shell scripts & cron wrapper
+chmod 755 "${STAGING_DIR}"/*.sh 2>/dev/null || true
+chmod 755 "${STAGING_DIR}/scripts"/*.sh 2>/dev/null || true
+[ -f "${STAGING_DIR}/backend/cronWrapper.js" ] && chmod 755 "${STAGING_DIR}/backend/cronWrapper.js"
 
 # Safety Leak Audit before tarring
 LEAK_FOUND=0
@@ -178,6 +173,8 @@ fi
 # ------------------------------------------------------------------------------
 # 4. Package Tarball & Generate SHA-256 Checksum
 # ------------------------------------------------------------------------------
+chmod 755 "${STAGING_DIR}"/*.sh 2>/dev/null || true
+chmod 755 "${STAGING_DIR}/scripts"/*.sh 2>/dev/null || true
 mkdir -p "${OUTPUT_DIR}"
 rm -f "${TARBALL_PATH}" "${SHA_PATH}"
 
@@ -224,10 +221,8 @@ if [ "${DO_PUBLISH}" -eq 1 ]; then
       "${RELEASES_DIR}/${FILENAME}.sha256" \
       "${RELEASES_DIR}/install.sh"
   fi
-  chmod 0644 \
-    "${RELEASES_DIR}/${FILENAME}" \
-    "${RELEASES_DIR}/${FILENAME}.sha256" \
-    "${RELEASES_DIR}/install.sh"
+  chmod 0644 "${RELEASES_DIR}/${FILENAME}" "${RELEASES_DIR}/${FILENAME}.sha256"
+  chmod 0755 "${RELEASES_DIR}/install.sh"
 
   ADMIN_API_KEY="$(grep -E '^ADMIN_API_KEY=' "${ENV_FILE}" | tail -n 1 | cut -d= -f2- | tr -d "\"'\r\n ")"
   if [ -z "${ADMIN_API_KEY}" ]; then

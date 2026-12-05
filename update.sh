@@ -221,6 +221,10 @@ if [ "${USE_TARBALL_MODE}" -eq 1 ]; then
     --exclude='backend/metrics.db*' \
     -xzf "${TMP_TAR}" -C "${INSTALL_DIR}"
 
+  chmod 755 "${INSTALL_DIR}"/*.sh 2>/dev/null || true
+  chmod 755 "${INSTALL_DIR}/scripts"/*.sh 2>/dev/null || true
+  [ -f "${INSTALL_DIR}/backend/cronWrapper.js" ] && chmod 755 "${INSTALL_DIR}/backend/cronWrapper.js" || true
+
   rm -rf "${TMP_WORK}"
   TMP_WORK=""
 
@@ -279,6 +283,9 @@ fi
 # Smart Infrastructure Migrations & Service Restart
 # ==============================================================================
 cd "${INSTALL_DIR}"
+chmod 755 "${INSTALL_DIR}"/*.sh 2>/dev/null || true
+chmod 755 "${INSTALL_DIR}/scripts"/*.sh 2>/dev/null || true
+[ -f "${INSTALL_DIR}/backend/cronWrapper.js" ] && chmod 755 "${INSTALL_DIR}/backend/cronWrapper.js" || true
 echo "🔧 Running Smart Infrastructure Migrations..."
 
 # 1. Ensure iptables is installed (Required for AlmaLinux/RHEL WireGuard support)
@@ -330,6 +337,8 @@ else
       --exclude='NexusControl/backend/.env' \
       --exclude='NexusControl/backend/metrics.db*' \
       -xzf "${BACKUP_FILE}" -C /opt || true
+    chmod 755 "${INSTALL_DIR}"/*.sh 2>/dev/null || true
+    chmod 755 "${INSTALL_DIR}/scripts"/*.sh 2>/dev/null || true
     (cd "${INSTALL_DIR}/backend" && npm install --omit=dev) || true
     systemctl restart nexuscontrol || true
     sleep 2

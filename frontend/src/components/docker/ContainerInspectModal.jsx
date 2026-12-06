@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import Editor from '@monaco-editor/react';
+import { registerNexusMonacoTheme, NEXUS_MONACO_DARK_THEME, NEXUS_MONACO_FONT } from '../../config/monacoTheme';
 import {
   X,
   Copy,
@@ -269,11 +270,12 @@ export default function ContainerInspectModal({ isOpen, onClose, container, rawD
           )}
 
           {activeTab === 'json' && (
-            <div className="h-[450px] rounded-lg overflow-hidden border border-zinc-200 dark:border-zinc-800">
+            <div className="h-[450px] rounded-lg overflow-hidden border border-[#E4E4E7] dark:border-[#27272A] bg-[#FFFFFF] dark:bg-[#09090B]">
               <Editor
                 height="100%"
                 language="json"
-                theme={resolvedTheme === 'dark' ? 'vs-dark' : 'light'}
+                beforeMount={registerNexusMonacoTheme}
+                theme={resolvedTheme === 'dark' ? NEXUS_MONACO_DARK_THEME : 'light'}
                 value={jsonString}
                 options={{
                   readOnly: true,
@@ -281,7 +283,7 @@ export default function ContainerInspectModal({ isOpen, onClose, container, rawD
                   scrollBeyondLastLine: false,
                   automaticLayout: true,
                   fontSize: 12,
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                  fontFamily: NEXUS_MONACO_FONT,
                   wordWrap: 'on'
                 }}
               />

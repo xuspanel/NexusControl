@@ -56,7 +56,7 @@ export default function MobileNav({
     <>
       {/* 1. Fixed Mobile Bottom Dock */}
       <nav
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#121215]/95 backdrop-blur-md border-t border-zinc-200 dark:border-zinc-800 transition-colors"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#FFFFFF]/95 dark:bg-[#111114]/95 backdrop-blur-md border-t border-[#E4E4E7] dark:border-[#27272A] transition-colors"
         style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
       >
         <div className="grid grid-cols-5 h-16 items-center px-1">
@@ -70,13 +70,13 @@ export default function MobileNav({
                 onClick={() => handleSelectPrimary(item.id)}
                 className={`flex flex-col items-center justify-center h-full space-y-1 transition-colors relative active:scale-95 ${
                   isActive
-                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                    ? 'text-[#0284C7] dark:text-[#06B6D4] font-semibold'
+                    : 'text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#F4F4F5]'
                 }`}
               >
                 {/* Active indicator bar */}
                 {isActive && (
-                  <span className="absolute top-0 w-8 h-0.5 rounded-full bg-emerald-500" />
+                  <span className="absolute top-0 w-8 h-0.5 rounded-full bg-[#0284C7] dark:bg-[#06B6D4]" />
                 )}
                 <IconComponent className="w-5 h-5" />
                 <span className="text-[10px] tracking-tight">{item.label}</span>

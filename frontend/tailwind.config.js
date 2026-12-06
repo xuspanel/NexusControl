@@ -8,16 +8,24 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        mono: ['JetBrains Mono', 'Fira Code', 'monospace', 'ui-monospace'],
         sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+        mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
       },
       colors: {
+        canvas: 'var(--bg-canvas)',
+        surface: 'var(--bg-surface)',
+        muted: 'var(--bg-muted)',
+        subtle: 'var(--border-subtle)',
+        accent: {
+          primary: 'var(--accent-primary)',
+          success: 'var(--accent-success)',
+        },
         dark: {
-          950: '#09090b',
-          900: '#121215',
-          850: '#18181b',
-          800: '#27272a',
-          700: '#3f3f46',
+          950: '#09090B',
+          900: '#111114',
+          850: '#18181B',
+          800: '#27272A',
+          700: '#3F3F46',
         }
       }
     },

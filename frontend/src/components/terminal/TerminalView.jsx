@@ -15,35 +15,35 @@ import PresetsDropdown from './PresetsDropdown';
 import { useTheme } from '../../context/ThemeProvider';
 
 const darkTerminalTheme = {
-  background: '#09090b',
-  foreground: '#f4f4f5',
-  cursor: '#10b981',
-  cursorAccent: '#09090b',
-  selectionBackground: 'rgba(16, 185, 129, 0.35)',
-  black: '#18181b',
+  background: '#09090B',
+  foreground: '#F4F4F5',
+  cursor: '#06B6D4',
+  cursorAccent: '#09090B',
+  selectionBackground: 'rgba(6, 182, 212, 0.25)',
+  black: '#18181B',
   red: '#f87171',
   green: '#34d399',
   yellow: '#fbbf24',
   blue: '#60a5fa',
   magenta: '#c084fc',
   cyan: '#22d3ee',
-  white: '#f4f4f5',
+  white: '#F4F4F5',
   brightBlack: '#71717a',
   brightRed: '#ef4444',
-  brightGreen: '#10b981',
+  brightGreen: '#10B981',
   brightYellow: '#f59e0b',
   brightBlue: '#3b82f6',
   brightMagenta: '#a855f7',
-  brightCyan: '#06b6d4',
+  brightCyan: '#06B6D4',
   brightWhite: '#ffffff'
 };
 
 const lightTerminalTheme = {
-  background: '#fafafa',
-  foreground: '#18181b',
-  cursor: '#059669',
-  cursorAccent: '#fafafa',
-  selectionBackground: 'rgba(5, 150, 105, 0.25)',
+  background: '#FAFAFA',
+  foreground: '#09090B',
+  cursor: '#0284C7',
+  cursorAccent: '#FAFAFA',
+  selectionBackground: 'rgba(2, 132, 199, 0.20)',
   black: '#18181b',
   red: '#dc2626',
   green: '#16a34a',
@@ -587,7 +587,7 @@ export default function TerminalView({ token, onShowToast, initialCommand, onCle
 
     const term = new Terminal({
       theme: resolvedThemeRef.current === 'dark' ? darkTerminalTheme : lightTerminalTheme,
-      fontFamily: "'JetBrains Mono', 'Fira Code', Menlo, Monaco, Consolas, monospace",
+      fontFamily: "'JetBrains Mono', ui-monospace, monospace",
       fontSize: fontSizeRef.current,
       lineHeight: 1.25,
       cursorBlink: true,

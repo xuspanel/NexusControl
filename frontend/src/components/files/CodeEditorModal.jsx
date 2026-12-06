@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Editor from '@monaco-editor/react';
+import { registerNexusMonacoTheme, NEXUS_MONACO_DARK_THEME, NEXUS_MONACO_FONT } from '../../config/monacoTheme';
 import {
   Save,
   X,
@@ -304,11 +305,13 @@ export default function CodeEditorModal({
             height="100%"
             language={detectedLang}
             value={currentContent}
-            theme={resolvedTheme === 'dark' ? 'vs-dark' : 'light'}
+            beforeMount={registerNexusMonacoTheme}
+            theme={resolvedTheme === 'dark' ? NEXUS_MONACO_DARK_THEME : 'light'}
             onChange={(val) => setCurrentContent(val || '')}
             onMount={handleEditorDidMount}
             options={{
               fontSize: isMobile ? 12 : 13,
+              fontFamily: NEXUS_MONACO_FONT,
               tabSize: 2,
               minimap: { enabled: !isMobile },
               scrollBeyondLastLine: false,

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import Editor from '@monaco-editor/react';
+import { registerNexusMonacoTheme, NEXUS_MONACO_DARK_THEME, NEXUS_MONACO_FONT } from '../../config/monacoTheme';
 import {
   X,
   Copy,
@@ -328,11 +329,12 @@ export default function VHostConfigModal({
               </p>
             </div>
           ) : (
-            <div className="h-[440px] rounded-lg overflow-hidden border border-zinc-300 dark:border-zinc-800 bg-white dark:bg-[#1e1e1e]">
+            <div className="h-[440px] rounded-lg overflow-hidden border border-[#E4E4E7] dark:border-[#27272A] bg-[#FFFFFF] dark:bg-[#09090B]">
               <Editor
                 height="100%"
                 language="ini"
-                theme={resolvedTheme === 'dark' ? 'vs-dark' : 'light'}
+                beforeMount={registerNexusMonacoTheme}
+                theme={resolvedTheme === 'dark' ? NEXUS_MONACO_DARK_THEME : 'light'}
                 value={content}
                 onChange={(val) => {
                   setContent(val ?? '');
@@ -345,7 +347,7 @@ export default function VHostConfigModal({
                   automaticLayout: true,
                   lineNumbers: 'on',
                   fontSize: 13,
-                  fontFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                  fontFamily: NEXUS_MONACO_FONT,
                   wordWrap: 'on',
                   tabSize: 4
                 }}

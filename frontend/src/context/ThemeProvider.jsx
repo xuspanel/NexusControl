@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
 
 const ThemeContext = createContext({
-  theme: 'system',
+  theme: 'dark',
   resolvedTheme: 'dark',
   setTheme: () => {},
   toggleTheme: () => {}
@@ -10,9 +10,9 @@ const ThemeContext = createContext({
 export function ThemeProvider({ children }) {
   const [theme, setThemeState] = useState(() => {
     try {
-      return localStorage.getItem('nexus_theme') || 'system';
+      return localStorage.getItem('nexus_theme') || 'dark';
     } catch {
-      return 'system';
+      return 'dark';
     }
   });
 

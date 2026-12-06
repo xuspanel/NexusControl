@@ -2,19 +2,21 @@
 <html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2310b981' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect width='20' height='14' x='2' y='3' rx='2'/><line x1='8' x2='16' y1='21' y2='21'/><line x1='12' x2='12' y1='17' y2='21'/></svg>" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>NexusControl — VPS Monitoring & Operations</title>
-    <!-- Modern typography -->
+    <title>NexusControl — Precision Infrastructure Operations</title>
+    <!-- Offline-safe progressive typography (falls back gracefully to system-ui / ui-monospace) -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <!-- Immediate FOUC Prevention Script -->
+    <!-- Immediate FOUC Prevention Script (Dark Mode default with full Light Mode parity) -->
     <script>
       (function() {
         try {
           const stored = localStorage.getItem('nexus_theme');
-          const isDark = stored === 'dark' || (!stored && window.matchMedia('(prefers-color-scheme: dark)').matches) || (stored === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          const isDark = !stored
+            ? true
+            : stored === 'dark' || (stored === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
           if (isDark) {
             document.documentElement.classList.add('dark');
             document.documentElement.style.colorScheme = 'dark';
@@ -26,7 +28,7 @@
       })();
     </script>
   </head>
-  <body class="bg-zinc-50 text-zinc-900 dark:bg-[#09090b] dark:text-zinc-100 font-sans antialiased selection:bg-emerald-500/20 selection:text-emerald-500 dark:selection:text-emerald-400">
+  <body class="bg-[#FAFAFA] text-[#09090B] dark:bg-[#09090B] dark:text-[#F4F4F5] font-sans antialiased selection:bg-[#0284C7]/20 selection:text-[#0284C7] dark:selection:bg-[#06B6D4]/25 dark:selection:text-[#06B6D4]">
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

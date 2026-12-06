@@ -12,6 +12,7 @@ import {
 import { getNavItemsForRole } from '../../config/navigation';
 import { useAuth } from '../../context/AuthContext';
 import OsBadge from '../OsBadge';
+import NexusLogo from '../NexusLogo';
 
 export default function SidebarNav({
   activeTab,
@@ -28,27 +29,25 @@ export default function SidebarNav({
   const navItems = getNavItemsForRole(role, granularPolicies);
   return (
     <aside
-      className={`hidden md:flex flex-col fixed top-0 bottom-0 left-0 z-40 bg-white dark:bg-[#121215] border-r border-zinc-200 dark:border-zinc-800/80 transition-all duration-300 ease-in-out select-none ${
+      className={`hidden md:flex flex-col fixed top-0 bottom-0 left-0 z-40 bg-[#FFFFFF] dark:bg-[#111114] border-r border-[#E4E4E7] dark:border-[#27272A] transition-all duration-300 ease-in-out select-none ${
         collapsed ? 'w-16' : 'w-60'
       }`}
     >
       {/* 1. Header / Brand Mark */}
-      <div className="h-16 flex items-center justify-between px-3.5 border-b border-zinc-200 dark:border-zinc-800/80 shrink-0">
+      <div className="h-16 flex items-center justify-between px-3.5 border-b border-[#E4E4E7] dark:border-[#27272A] shrink-0">
         <div className="flex items-center space-x-3 min-w-0 overflow-hidden">
-          <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0 shadow-xs">
-            <Server className="w-5 h-5" />
-          </div>
+          <NexusLogo className="w-8 h-8 shrink-0" />
           {!collapsed && (
             <div className="min-w-0 truncate">
               <div className="flex items-center gap-1.5">
-                <span className="font-bold text-sm text-zinc-900 dark:text-zinc-100 tracking-tight">
+                <span className="font-bold text-sm text-[#09090B] dark:text-[#F4F4F5] tracking-tight">
                   NexusControl
                 </span>
-                <span className="px-1 py-0.2 rounded text-[9px] font-mono uppercase bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                <span className="px-1 py-0.2 rounded text-[9px] font-mono uppercase bg-[#0284C7]/10 dark:bg-[#06B6D4]/10 text-[#0284C7] dark:text-[#06B6D4] border border-[#0284C7]/25 dark:border-[#06B6D4]/25">
                   PRO
                 </span>
               </div>
-              <p className="text-[10px] font-mono text-zinc-400 truncate">
+              <p className="text-[10px] font-mono text-[#52525B] dark:text-[#A1A1AA] truncate">
                 {profile?.hostname || 'vps-host'}
               </p>
             </div>
@@ -70,17 +69,17 @@ export default function SidebarNav({
       <div className="p-2.5 shrink-0">
         <button
           onClick={onOpenCommandPalette}
-          className={`w-full flex items-center rounded-xl bg-zinc-100/80 hover:bg-zinc-200/80 dark:bg-zinc-900/80 dark:hover:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-500 dark:text-zinc-400 transition-colors group relative ${
+          className={`w-full flex items-center rounded-xl bg-[#F4F4F5] hover:bg-[#E4E4E7]/70 dark:bg-[#18181B] dark:hover:bg-[#27272A]/80 border border-[#E4E4E7] dark:border-[#27272A] text-xs text-[#52525B] dark:text-[#A1A1AA] transition-colors group relative ${
             collapsed ? 'justify-center p-2.5' : 'px-3 py-2 justify-between'
           }`}
           title={collapsed ? 'Search & Commands (Ctrl+K)' : undefined}
         >
           <div className="flex items-center gap-2">
-            <Search className="w-4 h-4 text-zinc-400 group-hover:text-emerald-500 transition-colors shrink-0" />
+            <Search className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA] group-hover:text-[#0284C7] dark:group-hover:text-[#06B6D4] transition-colors shrink-0" />
             {!collapsed && <span className="font-sans text-xs">Commands...</span>}
           </div>
           {!collapsed && (
-            <kbd className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-zinc-200 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 border border-zinc-300 dark:border-zinc-700">
+            <kbd className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[#FFFFFF] dark:bg-[#111114] text-[#52525B] dark:text-[#A1A1AA] border border-[#E4E4E7] dark:border-[#27272A]">
               ⌘K
             </kbd>
           )}
@@ -127,17 +126,17 @@ export default function SidebarNav({
                   collapsed ? 'justify-center p-2.5' : 'px-3 py-2.5 space-x-3'
                 } ${
                   isActive
-                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800/50'
+                    ? 'bg-[#0284C7]/10 dark:bg-[#06B6D4]/10 text-[#0284C7] dark:text-[#06B6D4] border border-[#0284C7]/20 dark:border-[#06B6D4]/20 shadow-xs'
+                    : 'text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F5] dark:hover:bg-[#18181B] border border-transparent'
                 }`}
               >
                 {/* Active left indicator pill when collapsed */}
                 {isActive && collapsed && (
-                  <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 rounded-r bg-emerald-500" />
+                  <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 rounded-r bg-[#0284C7] dark:bg-[#06B6D4]" />
                 )}
 
                 <div className={`shrink-0 transition-colors ${
-                  isActive ? 'text-emerald-600 dark:text-emerald-400' : 'text-zinc-400 group-hover:text-zinc-600 dark:group-hover:text-zinc-200'
+                  isActive ? 'text-[#0284C7] dark:text-[#06B6D4]' : 'text-[#52525B] dark:text-[#A1A1AA] group-hover:text-[#09090B] dark:group-hover:text-[#F4F4F5]'
                 }`}>
                   <IconComponent className="w-5 h-5" />
                 </div>
@@ -147,8 +146,8 @@ export default function SidebarNav({
                     <span className="text-xs font-sans truncate">{item.label}</span>
                     <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded border ${
                       isActive
-                        ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
-                        : 'bg-zinc-100 dark:bg-zinc-800/80 border-zinc-200 dark:border-zinc-700/60 text-zinc-400'
+                        ? 'bg-[#0284C7]/15 dark:bg-[#06B6D4]/15 border-[#0284C7]/30 dark:border-[#06B6D4]/30 text-[#0284C7] dark:text-[#06B6D4]'
+                        : 'bg-[#F4F4F5] dark:bg-[#18181B] border-[#E4E4E7] dark:border-[#27272A] text-[#52525B] dark:text-[#A1A1AA]'
                     }`}>
                       Alt+{item.shortcut}
                     </span>
@@ -169,7 +168,7 @@ export default function SidebarNav({
       </nav>
 
       {/* 4. Bottom Host Profile & Collapse Controls */}
-      <div className="p-2 border-t border-zinc-200 dark:border-zinc-800/80 shrink-0 space-y-1">
+      <div className="p-2 border-t border-[#E4E4E7] dark:border-[#27272A] shrink-0 space-y-1">
         {collapsed ? (
           <div className="flex flex-col items-center space-y-2 py-1">
             <button

@@ -5,6 +5,13 @@ All notable changes to NexusControl will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.16.4] - 2026-12-07
+
+### UI & Design
+- **Precision Infrastructure Theme:** Aligned the application shell, Dark/Light surfaces, and typography with unified obsidian/alabaster tokens and 1px hairline borders.
+- **Terminal & Editor Polish:** Updated Xterm.js, VirtualTouchBar, and Monaco Editor dark themes with high-contrast cyan accents and JetBrains Mono.
+- **Unified Brand Mark:** Added the new geometric NexusControl logo and matching browser favicon.
+
 ## [1.16.3] - 2026-12-05
 
 ### Fixed & Improved

@@ -1,6 +1,6 @@
 {
   "name": "nexuscontrol",
-  "version": "1.16.3",
+  "version": "1.16.4",
   "description": "Enterprise VPS Monitoring & Operations Dashboard",
   "main": "backend/server.js",
   "scripts": {

@@ -198,10 +198,10 @@ export default function App() {
 
   if (isAuthChecking) {
     return (
-      <div className="min-h-screen bg-zinc-50 dark:bg-[#09090b] flex items-center justify-center transition-colors">
+      <div className="min-h-screen bg-[#FAFAFA] dark:bg-[#09090B] flex items-center justify-center transition-colors">
         <div className="flex flex-col items-center space-y-3">
-          <div className="w-8 h-8 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-          <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400">Initializing NexusControl...</span>
+          <div className="w-8 h-8 border-2 border-[#0284C7] dark:border-[#06B6D4] border-t-transparent rounded-full animate-spin" />
+          <span className="text-xs font-mono text-[#52525B] dark:text-[#A1A1AA]">Initializing NexusControl...</span>
         </div>
       </div>
     );
@@ -219,7 +219,7 @@ export default function App() {
 
   return (
     <AuthProvider token={token} onLogout={logout}>
-      <div className="h-[100dvh] flex flex-col bg-zinc-50 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 overflow-hidden selection:bg-emerald-500/20 selection:text-emerald-500 dark:selection:text-emerald-400 transition-colors">
+      <div className="h-[100dvh] flex flex-col bg-[#FAFAFA] dark:bg-[#09090B] text-[#09090B] dark:text-[#F4F4F5] overflow-hidden selection:bg-[#0284C7]/20 selection:text-[#0284C7] dark:selection:bg-[#06B6D4]/25 dark:selection:text-[#06B6D4] transition-colors">
       {/* 1. Desktop & Tablet Adaptive Sidebar (Hidden on mobile) */}
       <SidebarNav
         activeTab={activeTab}
@@ -428,8 +428,8 @@ export default function App() {
         )}
 
         {/* Footer */}
-        <footer className="border-t border-zinc-200 dark:border-zinc-800/60 py-4 px-4 text-center text-xs font-mono text-zinc-500 dark:text-zinc-600 transition-colors mt-8">
-          NexusControl • Ubuntu Linux VPS Operations Engine • Daemon Resident: &lt;45MB • SSE 1.5s Native Ingestion
+        <footer className="border-t border-[#E4E4E7] dark:border-[#27272A] py-4 px-4 text-center text-xs font-mono text-[#52525B] dark:text-[#A1A1AA] transition-colors mt-8">
+          NexusControl • Precision Infrastructure Control Plane • Daemon Resident: &lt;45MB • SSE 1.5s Native Ingestion
         </footer>
       </div>
 

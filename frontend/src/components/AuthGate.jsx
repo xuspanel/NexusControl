@@ -12,6 +12,7 @@ import {
   Clock,
   User
 } from 'lucide-react';
+import NexusLogo from './NexusLogo';
 
 export default function AuthGate({ onStep1, onStep2, onStep3 }) {
   const [step, setStep] = useState(1); // 1: Password, 2: TOTP, 3: Email OTP
@@ -101,22 +102,20 @@ export default function AuthGate({ onStep1, onStep2, onStep3 }) {
   };
 
   return (
-    <div className="min-h-screen bg-zinc-50 dark:bg-[#09090b] flex flex-col justify-center items-center px-4 relative overflow-hidden transition-colors">
+    <div className="min-h-screen bg-[#FAFAFA] dark:bg-[#09090B] flex flex-col justify-center items-center px-4 relative overflow-hidden transition-colors">
       {/* Background ambient lighting */}
-      <div className="absolute w-96 h-96 bg-emerald-500/5 rounded-full blur-3xl -top-20 -left-20 pointer-events-none" />
-      <div className="absolute w-96 h-96 bg-sky-500/5 rounded-full blur-3xl -bottom-20 -right-20 pointer-events-none" />
+      <div className="absolute w-96 h-96 bg-[#06B6D4]/5 rounded-full blur-3xl -top-20 -left-20 pointer-events-none" />
+      <div className="absolute w-96 h-96 bg-[#10B981]/5 rounded-full blur-3xl -bottom-20 -right-20 pointer-events-none" />
 
-      <div className="w-full max-w-md bg-white dark:bg-[#121215] border border-zinc-200 dark:border-zinc-800/80 rounded-xl p-8 shadow-2xl shadow-zinc-900/10 dark:shadow-black/80 relative z-10">
+      <div className="w-full max-w-md bg-[#FFFFFF] dark:bg-[#111114] border border-[#E4E4E7] dark:border-[#27272A] rounded-xl p-8 shadow-2xl shadow-zinc-900/10 dark:shadow-black/80 relative z-10">
         {/* Brand Header */}
         <div className="flex items-center space-x-3 mb-6">
-          <div className="w-10 h-10 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
-            <Server className="w-5 h-5" />
-          </div>
+          <NexusLogo className="w-10 h-10 shrink-0" />
           <div>
-            <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100 tracking-tight flex items-center gap-2">
-              NexusControl <span className="text-[10px] px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-emerald-600 dark:text-emerald-400 font-mono border border-zinc-200 dark:border-zinc-700/60">Hardened</span>
+            <h1 className="text-xl font-semibold text-[#09090B] dark:text-[#F4F4F5] tracking-tight flex items-center gap-2">
+              NexusControl <span className="text-[10px] px-2 py-0.5 rounded bg-[#0284C7]/10 dark:bg-[#06B6D4]/10 text-[#0284C7] dark:text-[#06B6D4] font-mono border border-[#0284C7]/25 dark:border-[#06B6D4]/25">Precision</span>
             </h1>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">Defense-in-Depth Operations Gate</p>
+            <p className="text-xs text-[#52525B] dark:text-[#A1A1AA]">Defense-in-Depth Operations Gate</p>
           </div>
         </div>
 

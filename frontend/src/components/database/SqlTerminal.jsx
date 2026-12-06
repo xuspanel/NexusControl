@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Editor from '@monaco-editor/react';
+import { registerNexusMonacoTheme, NEXUS_MONACO_DARK_THEME, NEXUS_MONACO_FONT } from '../../config/monacoTheme';
 import {
   Terminal,
   Play,
@@ -159,16 +160,18 @@ ORDER BY table_name;`);
       </div>
 
       {/* 2. Monaco Editor Container */}
-      <div className="h-64 bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden shadow-xs">
+      <div className="h-64 bg-[#FFFFFF] dark:bg-[#09090B] border border-[#E4E4E7] dark:border-[#27272A] rounded-2xl overflow-hidden shadow-xs">
         <Editor
           height="100%"
           language="sql"
           value={sql}
-          theme={theme === 'light' ? 'light' : 'vs-dark'}
+          beforeMount={registerNexusMonacoTheme}
+          theme={theme === 'light' ? 'light' : NEXUS_MONACO_DARK_THEME}
           onChange={(val) => setSql(val || '')}
           onMount={handleEditorDidMount}
           options={{
             fontSize: 13,
+            fontFamily: NEXUS_MONACO_FONT,
             tabSize: 2,
             minimap: { enabled: false },
             scrollBeyondLastLine: false,

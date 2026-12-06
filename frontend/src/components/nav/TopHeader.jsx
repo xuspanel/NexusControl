@@ -14,6 +14,7 @@ import {
 import { getNavItem } from '../../config/navigation';
 import { useAuth } from '../../context/AuthContext';
 import ThemeToggle from '../ThemeToggle';
+import NexusLogo from '../NexusLogo';
 
 export default function TopHeader({
   activeTab,
@@ -35,27 +36,25 @@ export default function TopHeader({
 
   return (
     <header
-      className={`fixed top-0 right-0 z-30 h-16 border-b border-zinc-200 dark:border-zinc-800/80 bg-white/90 dark:bg-[#121215]/90 backdrop-blur-md transition-all duration-300 flex items-center justify-between px-4 lg:px-6 ${
+      className={`fixed top-0 right-0 z-30 h-16 border-b border-[#E4E4E7] dark:border-[#27272A] bg-[#FFFFFF]/90 dark:bg-[#111114]/90 backdrop-blur-md transition-all duration-300 flex items-center justify-between px-4 lg:px-6 ${
         sidebarCollapsed ? 'left-0 md:left-16' : 'left-0 md:left-16 xl:left-60'
       }`}
     >
       {/* 1. Left: Current Screen Title & Dynamic Breadcrumbs */}
       <div className="flex items-center space-x-3 min-w-0">
         <div className="flex md:hidden items-center space-x-2 mr-1">
-          <div className="w-8 h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
-            <Server className="w-4 h-4" />
-          </div>
+          <NexusLogo className="w-8 h-8 shrink-0" />
         </div>
 
         <div className="flex items-center space-x-2 min-w-0">
-          <span className="hidden sm:inline-block text-xs font-mono text-zinc-400 dark:text-zinc-500">
-            NexusControl <span className="mx-1 text-zinc-300 dark:text-zinc-700">/</span>
+          <span className="hidden sm:inline-block text-xs font-mono text-[#52525B] dark:text-[#A1A1AA]">
+            NexusControl <span className="mx-1 text-[#E4E4E7] dark:text-[#27272A]">/</span>
           </span>
           <div className="flex items-center space-x-2 min-w-0">
-            <div className="p-1 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hidden xs:flex shrink-0">
+            <div className="p-1 rounded bg-[#0284C7]/10 dark:bg-[#06B6D4]/10 text-[#0284C7] dark:text-[#06B6D4] hidden xs:flex shrink-0">
               <IconComponent className="w-4 h-4" />
             </div>
-            <h1 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+            <h1 className="text-sm font-semibold text-[#09090B] dark:text-[#F4F4F5] truncate">
               {currentNav.label}
             </h1>
           </div>
@@ -66,14 +65,14 @@ export default function TopHeader({
       <div className="flex-1 max-w-md mx-4 hidden md:flex justify-center">
         <button
           onClick={onOpenCommandPalette}
-          className="w-full max-w-sm px-3.5 py-1.5 rounded-xl bg-zinc-100/90 hover:bg-zinc-200/80 dark:bg-zinc-900/90 dark:hover:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-800 text-xs font-sans text-zinc-500 dark:text-zinc-400 flex items-center justify-between transition-colors shadow-2xs group"
+          className="w-full max-w-sm px-3.5 py-1.5 rounded-xl bg-[#F4F4F5] hover:bg-[#E4E4E7]/80 dark:bg-[#18181B] dark:hover:bg-[#27272A]/80 border border-[#E4E4E7] dark:border-[#27272A] text-xs font-sans text-[#52525B] dark:text-[#A1A1AA] flex items-center justify-between transition-colors shadow-2xs group"
           title="Open Command Palette (Ctrl+K / Cmd+K)"
         >
           <div className="flex items-center space-x-2 truncate">
-            <Search className="w-3.5 h-3.5 text-zinc-400 group-hover:text-emerald-500 transition-colors shrink-0" />
+            <Search className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA] group-hover:text-[#0284C7] dark:group-hover:text-[#06B6D4] transition-colors shrink-0" />
             <span className="truncate">Search commands or jump to screen...</span>
           </div>
-          <kbd className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-mono bg-zinc-200/80 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 border border-zinc-300 dark:border-zinc-700">
+          <kbd className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-mono bg-[#FFFFFF] dark:bg-[#111114] text-[#52525B] dark:text-[#A1A1AA] border border-[#E4E4E7] dark:border-[#27272A]">
             <Command className="w-2.5 h-2.5" /> K
           </kbd>
         </button>
@@ -127,16 +126,16 @@ export default function TopHeader({
 
         {/* Live Mini Hardware Health Chips */}
         <div className="hidden lg:flex items-center space-x-2 text-xs font-mono">
-          <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800">
-            <Cpu className="w-3.5 h-3.5 text-emerald-500" />
-            <span className="text-zinc-500 dark:text-zinc-400">CPU</span>
-            <span className="font-semibold text-zinc-800 dark:text-zinc-200">{cpuPercent}%</span>
+          <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-[#F4F4F5] dark:bg-[#18181B] border border-[#E4E4E7] dark:border-[#27272A]">
+            <Cpu className="w-3.5 h-3.5 text-[#059669] dark:text-[#10B981]" />
+            <span className="text-[#52525B] dark:text-[#A1A1AA]">CPU</span>
+            <span className="font-semibold text-[#09090B] dark:text-[#F4F4F5]">{cpuPercent}%</span>
           </div>
 
-          <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800">
-            <Activity className="w-3.5 h-3.5 text-sky-500" />
-            <span className="text-zinc-500 dark:text-zinc-400">RAM</span>
-            <span className="font-semibold text-zinc-800 dark:text-zinc-200">{memPercent}%</span>
+          <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-[#F4F4F5] dark:bg-[#18181B] border border-[#E4E4E7] dark:border-[#27272A]">
+            <Activity className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#06B6D4]" />
+            <span className="text-[#52525B] dark:text-[#A1A1AA]">RAM</span>
+            <span className="font-semibold text-[#09090B] dark:text-[#F4F4F5]">{memPercent}%</span>
           </div>
         </div>
 
